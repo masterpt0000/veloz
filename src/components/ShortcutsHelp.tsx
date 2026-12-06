@@ -86,9 +86,11 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             <strong>Indicadores:</strong> no Builder escolha SMA/EMA/WMA/HMA/DEMA/TEMA,
             RSI, MACD, Bollinger, Stoch/StochRSI, ATR, ADX, CCI, %R, MFI, OBV, VWAP,
             Donchian, Keltner, SuperTrend, Ichimoku, PSAR, ROC, Momentum, Aroon, CMF,
-            Z-score, LinReg e RCI. Nas if-lines, digite <code>id.</code> para
+            Z-score, LinReg e RCI.             Nas if-lines, digite <code>id.</code> para
             autocompletar campos (ex. <code>bb.lower</code>, <code>macd.hist</code>).
-            Em Avançado: <code>ta.</code> (ex. <code>ta.rci(closes, 10)</code>).
+            Suporta <code>and</code>/<code>or</code> e parênteses
+            (AND liga mais forte que OR). Em Avançado: <code>ta.</code>{' '}
+            (ex. <code>ta.rci(closes, 10)</code>).
           </p>
         </div>
       </div>
