@@ -13,12 +13,10 @@ import type {
 } from '../types'
 import {
   normalizeBuilderSpec,
-  type BarField,
   type BuilderCondition,
   type BuilderExpr,
   type BuilderIndicator,
   type BuilderOperand,
-  type BuilderOp,
   type VelozBuilderSpec,
 } from './builderSpec'
 import {
@@ -26,9 +24,12 @@ import {
   packToChartIndicators,
   type SeriesPack,
 } from './indicators/compute'
-import { resolveFieldAlias } from './ifLineCompletions'
+import { parseIfLine, type IfLineNode } from './ifLineParser'
 
 type SeriesMap = Record<string, SeriesPack>
+
+/** Rule ready for eval: nested if-line tree or flat structured BuilderExpr. */
+type EvalRule = IfLineNode | BuilderExpr
 
 type BarArrays = {
   open: number[]
@@ -101,96 +102,99 @@ function condAt(
   }
 }
 
-/** Minimal if-line: `rsi > 30 and ema12 crosses ema48` style (ids + ops). */
+/**
+ * Parse if-line into a nested boolean tree (parentheses + AND tighter than OR).
+ * Also exported as a flat-compatible helper for tests that expect BuilderExpr shape
+ * when the tree is a single flat group of atoms.
+ */
 export function parseSimpleIfLine(
   line: string,
   indicators: BuilderIndicator[],
 ): BuilderExpr | null {
-  const src = line.trim()
-  if (!src) return null
-  const byId = new Map(indicators.map((i) => [i.id, i]))
-  const ids = new Set(byId.keys())
-  ids.add('close')
-  ids.add('open')
-  ids.add('high')
-  ids.add('low')
-  ids.add('volume')
-
-  // Split by and/or (case insensitive) keeping separators
-  const joinMatch = /\s+(and|or)\s+/i.exec(src)
-  const join: 'and' | 'or' =
-    joinMatch && joinMatch[1].toLowerCase() === 'or' ? 'or' : 'and'
-  const chunks = src.split(/\s+(?:and|or)\s+/i)
-  const parts: BuilderCondition[] = []
-
-  const parseOperand = (tok: string): BuilderOperand | null => {
-    const t = tok.trim()
-    if (!t) return null
-    if (t === 'close' || t === 'c') return { type: 'close' }
-    if (t === 'open' || t === 'high' || t === 'low' || t === 'volume') {
-      return { type: 'bar', field: t as BarField }
-    }
-    if (/^-?\d+(\.\d+)?$/.test(t)) return { type: 'constant', value: Number(t) }
-    // id.output
-    const [ref, outRaw] = t.split('.')
-    if (!ids.has(ref) && !byId.has(ref)) return null
-    const ind = byId.get(ref)
-    const output = resolveFieldAlias(ind?.kind, outRaw)
-    return { type: 'indicator', ref, output }
-  }
-
-  for (const chunk of chunks) {
-    const crossUp = /\s+cross(?:es)?(?:\s+above)?\s+/i.exec(chunk)
-    const crossDown = /\s+cross(?:es)?(?:\s+below)?\s+/i.exec(chunk)
-    let op: BuilderOp | null = null
-    let leftS = ''
-    let rightS = ''
-    if (crossUp && !/below/i.test(chunk)) {
-      const [a, b] = chunk.split(/\s+cross(?:es)?(?:\s+above)?\s+/i)
-      leftS = a
-      rightS = b
-      op = 'cross_up'
-    } else if (crossDown || /cross(?:es)?\s+below/i.test(chunk)) {
-      const [a, b] = chunk.split(/\s+cross(?:es)?(?:\s+below)?\s+/i)
-      leftS = a
-      rightS = b
-      op = 'cross_down'
-    } else {
-      const m = chunk.match(/^(.+?)\s*(>=|<=|>|<)\s*(.+)$/)
-      if (!m) continue
-      leftS = m[1]
-      rightS = m[3]
-      op = m[2] === '>=' ? 'ge' : m[2] === '<=' ? 'le' : m[2] === '>' ? 'gt' : 'lt'
-    }
-    const left = parseOperand(leftS)
-    const right = parseOperand(rightS)
-    if (!left || !right || !op) continue
-    parts.push({ left, right, op })
-  }
-  if (!parts.length) return null
-  return { join, parts }
+  const tree = parseIfLine(line, indicators)
+  if (!tree) return null
+  return ifLineTreeToBuilderExpr(tree)
 }
 
-function evalExpr(
-  expr: BuilderExpr | null,
+/** Full tree parse — preferred for evaluation (preserves nested AND/OR). */
+export function parseIfLineTree(
+  line: string,
+  indicators: BuilderIndicator[],
+): IfLineNode | null {
+  return parseIfLine(line, indicators)
+}
+
+function ifLineTreeToBuilderExpr(node: IfLineNode): BuilderExpr | null {
+  if (node.kind === 'atom') {
+    return { join: 'and', parts: [node.cond] }
+  }
+  // Flatten only when all children are atoms; otherwise keep a best-effort flat
+  // view for UI/debug (evaluation uses the tree via resolveRule).
+  if (node.parts.every((p) => p.kind === 'atom')) {
+    return {
+      join: node.join,
+      parts: node.parts.map((p) => (p as { kind: 'atom'; cond: BuilderCondition }).cond),
+    }
+  }
+  // Nested: flatten atoms in order with the top join (lossy) — callers that need
+  // fidelity should use parseIfLineTree / evalRule.
+  const atoms: BuilderCondition[] = []
+  const walk = (n: IfLineNode) => {
+    if (n.kind === 'atom') atoms.push(n.cond)
+    else n.parts.forEach(walk)
+  }
+  walk(node)
+  if (!atoms.length) return null
+  return { join: node.join, parts: atoms }
+}
+
+function isBuilderCondition(p: unknown): p is BuilderCondition {
+  return !!p && typeof p === 'object' && 'op' in p && 'left' in p && 'right' in p
+}
+
+function isIfLineNode(p: unknown): p is IfLineNode {
+  return (
+    !!p &&
+    typeof p === 'object' &&
+    'kind' in p &&
+    ((p as IfLineNode).kind === 'atom' || (p as IfLineNode).kind === 'group')
+  )
+}
+
+function evalRule(
+  expr: EvalRule | null,
   i: number,
   barsArr: BarArrays,
   series: SeriesMap,
 ): boolean {
-  if (!expr || !expr.parts.length) return false
-  if (expr.join === 'or') {
-    return expr.parts.some((p) => condAt(p, i, barsArr, series))
+  if (!expr) return false
+
+  if (isIfLineNode(expr)) {
+    if (expr.kind === 'atom') return condAt(expr.cond, i, barsArr, series)
+    if (!expr.parts.length) return false
+    if (expr.join === 'or') {
+      return expr.parts.some((p) => evalRule(p, i, barsArr, series))
+    }
+    return expr.parts.every((p) => evalRule(p, i, barsArr, series))
   }
-  return expr.parts.every((p) => condAt(p, i, barsArr, series))
+
+  // Flat structured BuilderExpr
+  if (!expr.parts.length) return false
+  const check = (p: BuilderCondition | BuilderExpr) => {
+    if (isBuilderCondition(p)) return condAt(p, i, barsArr, series)
+    return evalRule(p, i, barsArr, series)
+  }
+  if (expr.join === 'or') return expr.parts.some(check)
+  return expr.parts.every(check)
 }
 
 function resolveRule(
   ifLine: string | null,
   fallback: BuilderExpr | null,
   indicators: BuilderIndicator[],
-): BuilderExpr | null {
+): EvalRule | null {
   if (ifLine?.trim()) {
-    return parseSimpleIfLine(ifLine, indicators) ?? fallback
+    return parseIfLine(ifLine, indicators) ?? fallback
   }
   return fallback
 }
@@ -285,10 +289,10 @@ export function runBuilderSpec(
     const h = highs[i]
     const l = lows[i]
     const t = bars[i].time
-    const wantLong = evalExpr(longE, i, barsArr, series)
-    const wantShort = evalExpr(shortE, i, barsArr, series)
-    const exitLong = evalExpr(exitLE, i, barsArr, series)
-    const exitShort = evalExpr(exitSE, i, barsArr, series)
+    const wantLong = evalRule(longE, i, barsArr, series)
+    const wantShort = evalRule(shortE, i, barsArr, series)
+    const exitLong = evalRule(exitLE, i, barsArr, series)
+    const exitShort = evalRule(exitSE, i, barsArr, series)
 
     if (!pos.side) {
       if (wantLong) {
