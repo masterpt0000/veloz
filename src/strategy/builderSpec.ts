@@ -3,19 +3,36 @@
  * Keeps indicators + rule expressions + risk; omits TA-Lib/feat/MTF for speed.
  */
 
-export type BuilderIndicatorKind = 'sma' | 'ema' | 'rsi' | 'macd' | 'bb'
+import {
+  ALL_OUTPUT_KEYS,
+  BUILDER_INDICATOR_KINDS,
+  BUILDER_KIND_LABELS,
+  INDICATOR_META,
+  isBuilderIndicatorKind,
+  type BuilderIndicatorKind,
+  type BuilderOutputKey,
+} from './indicators/meta'
+
+export type { BuilderIndicatorKind, BuilderOutputKey }
+export { BUILDER_KIND_LABELS, BUILDER_INDICATOR_KINDS, INDICATOR_META }
 
 export interface BuilderIndicator {
   id: string
   label: string
   kind: BuilderIndicatorKind
   period: number
-  /** MACD */
+  /** MACD / Ichimoku kijun / etc. */
   fastPeriod: number
   slowPeriod: number
   signalPeriod: number
-  /** Bollinger mult */
+  /** Bollinger / Keltner mult; PSAR max AF */
   mult: number
+  /** Keltner / SuperTrend ATR length */
+  atrPeriod: number
+  /** Stochastic %K smooth / StochRSI smooth */
+  smooth: number
+  /** SuperTrend factor; PSAR AF step */
+  factor: number
   visible: boolean
   color: string
 }
@@ -34,8 +51,7 @@ export type BuilderOperand =
   | {
       type: 'indicator'
       ref: string
-      /** MACD: main|signal|hist; BB: upper|mid|lower */
-      output?: 'main' | 'signal' | 'hist' | 'upper' | 'mid' | 'lower'
+      output?: BuilderOutputKey
     }
 
 export interface BuilderCondition {
@@ -85,14 +101,6 @@ export const BUILDER_OP_LABELS: Record<BuilderOp, string> = {
   le: '≤',
 }
 
-export const BUILDER_KIND_LABELS: Record<BuilderIndicatorKind, string> = {
-  sma: 'SMA',
-  ema: 'EMA',
-  rsi: 'RSI',
-  macd: 'MACD',
-  bb: 'Bollinger',
-}
-
 const COLORS = ['#0369a1', '#d97706', '#7c3aed', '#0f766e', '#c2410c', '#2563eb']
 
 let seq = 0
@@ -101,26 +109,61 @@ export function newBuilderIndId(kind: BuilderIndicatorKind): string {
   return `${kind}_${Date.now().toString(36)}_${seq}`
 }
 
+function defaultLabel(kind: BuilderIndicatorKind, ind: Partial<BuilderIndicator>): string {
+  const meta = INDICATOR_META[kind]
+  if (kind === 'macd') {
+    return `MACD ${ind.fastPeriod ?? 12}/${ind.slowPeriod ?? 26}/${ind.signalPeriod ?? 9}`
+  }
+  if (kind === 'supertrend') {
+    return `ST ${ind.atrPeriod ?? 10}×${ind.factor ?? 3}`
+  }
+  if (kind === 'ichimoku') {
+    return `Ichi ${ind.period ?? 9}/${ind.fastPeriod ?? 26}/${ind.slowPeriod ?? 52}`
+  }
+  if (kind === 'obv' || kind === 'vwap' || kind === 'psar') {
+    return meta.shortLabel
+  }
+  if (kind === 'bb') {
+    return `BB ${ind.period ?? 20}×${ind.mult ?? 2}`
+  }
+  if (kind === 'keltner') {
+    return `KC ${ind.period ?? 20}`
+  }
+  return `${meta.shortLabel} ${ind.period ?? meta.defaultPeriod}`
+}
+
 export function defaultBuilderIndicator(
   kind: BuilderIndicatorKind,
   overrides: Partial<BuilderIndicator> = {},
 ): BuilderIndicator {
+  const meta = INDICATOR_META[kind]
   const id = overrides.id ?? newBuilderIndId(kind)
-  const period =
-    overrides.period ??
-    (kind === 'rsi' ? 14 : kind === 'ema' ? 21 : kind === 'sma' ? 20 : 20)
-  return {
+  const period = overrides.period ?? meta.defaultPeriod
+  const base: BuilderIndicator = {
     id,
-    label: overrides.label ?? `${kind.toUpperCase()} ${kind === 'macd' ? '12/26/9' : period}`,
+    label: '',
     kind,
     period,
-    fastPeriod: overrides.fastPeriod ?? 12,
-    slowPeriod: overrides.slowPeriod ?? 26,
-    signalPeriod: overrides.signalPeriod ?? 9,
-    mult: overrides.mult ?? 2,
+    fastPeriod: overrides.fastPeriod ?? meta.defaults.fastPeriod,
+    slowPeriod: overrides.slowPeriod ?? meta.defaults.slowPeriod,
+    signalPeriod: overrides.signalPeriod ?? meta.defaults.signalPeriod,
+    mult: overrides.mult ?? meta.defaults.mult,
+    atrPeriod: overrides.atrPeriod ?? meta.defaults.atrPeriod,
+    smooth: overrides.smooth ?? meta.defaults.smooth,
+    factor: overrides.factor ?? meta.defaults.factor,
     visible: overrides.visible !== false,
     color: overrides.color ?? COLORS[seq % COLORS.length],
   }
+  // Apply remaining overrides (period already set)
+  const merged: BuilderIndicator = {
+    ...base,
+    ...overrides,
+    id,
+    kind,
+    visible: overrides.visible !== false,
+  }
+  merged.label = overrides.label ?? defaultLabel(kind, merged)
+  return merged
 }
 
 function emptyExpr(): BuilderExpr {
@@ -184,9 +227,7 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
     ? o.indicators
         .filter((i): i is BuilderIndicator => !!i && typeof i === 'object')
         .map((i) => {
-          const kind = (['sma', 'ema', 'rsi', 'macd', 'bb'] as const).includes(i.kind)
-            ? i.kind
-            : 'sma'
+          const kind = isBuilderIndicatorKind(i.kind) ? i.kind : 'sma'
           let id = String(i.id ?? '').trim() || newBuilderIndId(kind)
           while (seen.has(id)) id = newBuilderIndId(kind)
           seen.add(id)
@@ -296,6 +337,13 @@ function normalizeExpr(raw: unknown): BuilderExpr | null {
 
 export function emptyBuilderExpr(): BuilderExpr {
   return emptyExpr()
+}
+
+export function parseOutputKey(raw: unknown): BuilderOutputKey {
+  if (typeof raw === 'string' && (ALL_OUTPUT_KEYS as string[]).includes(raw)) {
+    return raw as BuilderOutputKey
+  }
+  return 'main'
 }
 
 export const BUILDER_STUB_CODE = `/**

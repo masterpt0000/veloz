@@ -1,0 +1,64 @@
+/**
+ * `ta` helpers injected into Advanced strategy code (worker sandbox).
+ * Strategies may call e.g. `ta.rsi(closes, 14)` or `ta.rci(closes, 10)`.
+ */
+
+import * as m from './math'
+
+export const ta = {
+  sma: m.sma,
+  ema: m.ema,
+  wma: m.wma,
+  hma: m.hma,
+  dema: m.dema,
+  tema: m.tema,
+  rsi: m.rsi,
+  macd: m.macd,
+  bollinger: m.bollinger,
+  stochastic: m.stochastic,
+  stochRsi: m.stochRsi,
+  atr: m.atr,
+  adx: m.adx,
+  cci: m.cci,
+  williamsR: m.williamsR,
+  mfi: m.mfi,
+  obv: m.obv,
+  vwap: m.vwap,
+  donchian: m.donchian,
+  keltner: m.keltner,
+  supertrend: m.supertrend,
+  ichimoku: m.ichimoku,
+  parabolicSar: m.parabolicSar,
+  roc: m.roc,
+  momentum: m.momentum,
+  aroon: m.aroon,
+  cmf: m.cmf,
+  zscore: m.zscore,
+  linregSlope: m.linregSlope,
+  rci: m.rci,
+} as const
+
+export type VelozTa = typeof ta
+
+export const ADVANCED_TA_HELP = `/**
+ * Veloz strategy API + ta helpers
+ * --------------------------------
+ * Export \`strategy(bars)\` returning { signals, indicators? }.
+ *
+ * Built-in \`ta\` (available in Advanced backtests):
+ *   ta.sma / ema / wma / hma / dema / tema (closes, period)
+ *   ta.rsi(closes, period)
+ *   ta.macd(closes, fast, slow, signal) → { main, signal, hist }
+ *   ta.bollinger(closes, period, mult) → { mid, upper, lower, percentB, bandwidth }
+ *   ta.stochastic(high, low, close, kPeriod, kSmooth, dPeriod) → { k, d }
+ *   ta.stochRsi(closes, rsiPeriod, stochPeriod, kSmooth, dPeriod)
+ *   ta.atr(high, low, close, period)
+ *   ta.adx(high, low, close, period) → { main, plusDI, minusDI }
+ *   ta.cci / williamsR / mfi / obv / vwap / donchian / keltner
+ *   ta.supertrend / ichimoku / parabolicSar
+ *   ta.roc / momentum / aroon / cmf / zscore / linregSlope
+ *   ta.rci(closes, period)  // Rank Correlation Index (−100…100)
+ *
+ * indicators[]: { id, title, values, pane: 'overlay'|'separate', color?, style?, paneId? }
+ */
+`

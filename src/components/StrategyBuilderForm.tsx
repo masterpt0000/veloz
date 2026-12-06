@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  BUILDER_INDICATOR_KINDS,
   BUILDER_KIND_LABELS,
   BUILDER_OP_LABELS,
+  INDICATOR_META,
   defaultBuilderIndicator,
   emptyBuilderExpr,
   renameBuilderIndicatorRefs,
@@ -11,8 +13,10 @@ import {
   type BuilderIndicatorKind,
   type BuilderOp,
   type BuilderOperand,
+  type BuilderOutputKey,
   type VelozBuilderSpec,
 } from '../strategy/builderSpec'
+import { IndicatorParamFields } from './IndicatorParamFields'
 import { StrategyParamsEditor } from './StrategyParamsEditor'
 
 interface StrategyBuilderFormProps {
@@ -20,7 +24,7 @@ interface StrategyBuilderFormProps {
   onChange: (next: VelozBuilderSpec) => void
 }
 
-const KINDS: BuilderIndicatorKind[] = ['sma', 'ema', 'rsi', 'macd', 'bb']
+const KINDS = BUILDER_INDICATOR_KINDS
 const OPS: BuilderOp[] = ['cross_up', 'cross_down', 'gt', 'lt', 'ge', 'le']
 
 export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps) {
@@ -93,9 +97,9 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         <div>
           <h2>Definições da estratégia</h2>
           <p>
-            Formato inspirado no repo <code>backtest</code> (indicadores + regras +
-            risco). Edite parâmetros abaixo sem sair do builder — o gráfico fica
-            na outra janela.
+            Indicadores (SMA…RCI, MACD, bandas, osciladores) + regras + risco.
+            Escolha o tipo, ajuste períodos e use as saídas (ex. MACD.hist,
+            BB.upper, RCI) nas condições. O gráfico fica na outra janela.
           </p>
         </div>
         <DraftTextField
@@ -153,53 +157,13 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
                   ))}
                 </select>
               </label>
-              {ind.kind === 'macd' ? (
-                <>
-                  <NumField
-                    label="Rápida"
-                    value={ind.fastPeriod}
-                    onChange={(v) =>
-                      updateIndicatorAt(index, (x) => ({ ...x, fastPeriod: v }))
-                    }
-                  />
-                  <NumField
-                    label="Lenta"
-                    value={ind.slowPeriod}
-                    onChange={(v) =>
-                      updateIndicatorAt(index, (x) => ({ ...x, slowPeriod: v }))
-                    }
-                  />
-                  <NumField
-                    label="Sinal"
-                    value={ind.signalPeriod}
-                    onChange={(v) =>
-                      updateIndicatorAt(index, (x) => ({ ...x, signalPeriod: v }))
-                    }
-                  />
-                </>
-              ) : (
-                <NumField
-                  label={ind.kind === 'bb' ? 'Período' : 'Período'}
-                  value={ind.period}
-                  onChange={(v) =>
-                    updateIndicatorAt(index, (x) => ({
-                      ...x,
-                      period: v,
-                      label: `${x.kind.toUpperCase()} ${v}`,
-                    }))
-                  }
-                />
-              )}
-              {ind.kind === 'bb' && (
-                <NumField
-                  label="Mult"
-                  value={ind.mult}
-                  step={0.1}
-                  onChange={(v) =>
-                    updateIndicatorAt(index, (x) => ({ ...x, mult: v }))
-                  }
-                />
-              )}
+              <IndicatorParamFields
+                ind={ind}
+                onChange={(next) => updateIndicatorAt(index, () => next)}
+              />
+              <p className="muted builder-ind-help" title={INDICATOR_META[ind.kind].help}>
+                {INDICATOR_META[ind.kind].help}
+              </p>
               <button
                 type="button"
                 className="btn ghost danger"
@@ -378,31 +342,6 @@ function IfLineField({
   )
 }
 
-function NumField({
-  label,
-  value,
-  onChange,
-  step = 1,
-}: {
-  label: string
-  value: number
-  onChange: (v: number) => void
-  step?: number
-}) {
-  return (
-    <label className="simple-field narrow">
-      <span>{label}</span>
-      <input
-        type="number"
-        step={step}
-        min={0}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value) || 0)}
-      />
-    </label>
-  )
-}
-
 function RuleBlock({
   title,
   expr,
@@ -575,28 +514,24 @@ function OperandSelect({
               onChange({
                 type: 'indicator',
                 ref,
-                output: output as 'main',
+                output: (output || 'main') as BuilderOutputKey,
               })
             }
           }}
         >
           <option value="close">Preço close</option>
           {indicators.map((ind, indIndex) => {
-            if (ind.kind === 'macd') {
+            const outs = INDICATOR_META[ind.kind].outputs.filter(
+              (o, i, arr) => arr.findIndex((x) => x.key === o.key) === i,
+            )
+            if (outs.length > 1) {
               return (
-                <optgroup key={`macd-${indIndex}`} label={ind.label}>
-                  <option value={`${ind.id}:main`}>MACD</option>
-                  <option value={`${ind.id}:signal`}>Sinal</option>
-                  <option value={`${ind.id}:hist`}>Hist</option>
-                </optgroup>
-              )
-            }
-            if (ind.kind === 'bb') {
-              return (
-                <optgroup key={`bb-${indIndex}`} label={ind.label}>
-                  <option value={`${ind.id}:mid`}>Mid</option>
-                  <option value={`${ind.id}:upper`}>Upper</option>
-                  <option value={`${ind.id}:lower`}>Lower</option>
+                <optgroup key={`${ind.kind}-${indIndex}`} label={ind.label}>
+                  {outs.map((o) => (
+                    <option key={o.key} value={`${ind.id}:${o.key}`}>
+                      {o.label}
+                    </option>
+                  ))}
                 </optgroup>
               )
             }

@@ -1,4 +1,5 @@
 import type { BacktestRequest, BacktestResponse, Bar, Signal } from '../types'
+import { ta } from './indicators/advancedApi'
 import { buildEquityCurve, computeMetrics, signalsToTrades } from './metrics'
 import { normalizeIndicators } from './normalizeIndicators'
 import { runBuilderSpec } from './builderEngine'
@@ -12,11 +13,13 @@ function compileStrategy(code: string): (bars: Bar[]) => unknown {
     .replace(/^\s*export\s+\{[^}]+\}\s*;?\s*$/gm, '')
     .replace(/^\s*export\s+const\s+strategy\s*=/m, 'const strategy =')
 
+  // Inject `ta` helpers (sma, rsi, rci, …) into Advanced strategy scope.
   // eslint-disable-next-line no-new-func
   const factory = new Function(
+    'ta',
     `${cleaned}\n; if (typeof strategy !== 'function') throw new Error('Defina export function strategy(bars)'); return strategy;`,
   )
-  return factory() as (bars: Bar[]) => unknown
+  return factory(ta) as (bars: Bar[]) => unknown
 }
 
 function normalizeSignals(raw: unknown): Signal[] {
