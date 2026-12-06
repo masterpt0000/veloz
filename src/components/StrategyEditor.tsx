@@ -1,6 +1,7 @@
 import CodeMirror from '@uiw/react-codemirror'
 import { javascript } from '@codemirror/lang-javascript'
 import { EditorView } from '@codemirror/view'
+import { advancedTaCompletionExt } from './advancedTaCompletions'
 
 interface StrategyEditorProps {
   code: string
@@ -49,13 +50,18 @@ export function StrategyEditor({ code, onChange }: StrategyEditorProps) {
         maxHeight="100%"
         width="100%"
         theme={velozTheme}
-        extensions={[javascript({ typescript: true }), EditorView.lineWrapping]}
+        extensions={[
+          javascript({ typescript: true }),
+          EditorView.lineWrapping,
+          advancedTaCompletionExt(),
+        ]}
         onChange={onChange}
         basicSetup={{
           lineNumbers: true,
           foldGutter: false,
           highlightActiveLine: true,
           bracketMatching: true,
+          autocompletion: true,
         }}
       />
     </div>
