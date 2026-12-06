@@ -13,6 +13,7 @@ import type {
 } from '../types'
 import {
   normalizeBuilderSpec,
+  parseOutputKey,
   type BuilderCondition,
   type BuilderExpr,
   type BuilderIndicator,
@@ -20,101 +21,19 @@ import {
   type BuilderOp,
   type VelozBuilderSpec,
 } from './builderSpec'
+import {
+  computeIndicatorPack,
+  packToChartIndicators,
+  type SeriesPack,
+} from './indicators/compute'
+import { ALL_OUTPUT_KEYS } from './indicators/meta'
 
-type SeriesMap = Record<string, Record<string, Array<number | null>>>
-
-function smaSeries(values: number[], period: number): Array<number | null> {
-  const out: Array<number | null> = new Array(values.length).fill(null)
-  for (let i = 0; i < values.length; i++) {
-    if (i + 1 < period) continue
-    let sum = 0
-    for (let j = i - period + 1; j <= i; j++) sum += values[j]
-    out[i] = sum / period
-  }
-  return out
-}
-
-function emaSeries(values: number[], period: number): Array<number | null> {
-  const out: Array<number | null> = new Array(values.length).fill(null)
-  if (values.length < period) return out
-  let sum = 0
-  for (let i = 0; i < period; i++) sum += values[i]
-  let prev = sum / period
-  out[period - 1] = prev
-  const k = 2 / (period + 1)
-  for (let i = period; i < values.length; i++) {
-    prev = values[i] * k + prev * (1 - k)
-    out[i] = prev
-  }
-  return out
-}
-
-function rsiSeries(closes: number[], period: number): Array<number | null> {
-  const out: Array<number | null> = new Array(closes.length).fill(null)
-  if (closes.length <= period) return out
-  let gain = 0
-  let loss = 0
-  for (let i = 1; i <= period; i++) {
-    const d = closes[i] - closes[i - 1]
-    if (d >= 0) gain += d
-    else loss -= d
-  }
-  let avgGain = gain / period
-  let avgLoss = loss / period
-  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss)
-  for (let i = period + 1; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1]
-    const g = d > 0 ? d : 0
-    const l = d < 0 ? -d : 0
-    avgGain = (avgGain * (period - 1) + g) / period
-    avgLoss = (avgLoss * (period - 1) + l) / period
-    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss)
-  }
-  return out
-}
+type SeriesMap = Record<string, SeriesPack>
 
 function buildSeries(bars: Bar[], indicators: BuilderIndicator[]): SeriesMap {
-  const closes = bars.map((b) => b.close)
   const map: SeriesMap = {}
   for (const ind of indicators) {
-    if (ind.kind === 'sma') {
-      map[ind.id] = { main: smaSeries(closes, ind.period) }
-    } else if (ind.kind === 'ema') {
-      map[ind.id] = { main: emaSeries(closes, ind.period) }
-    } else if (ind.kind === 'rsi') {
-      map[ind.id] = { main: rsiSeries(closes, ind.period) }
-    } else if (ind.kind === 'macd') {
-      const fast = emaSeries(closes, ind.fastPeriod)
-      const slow = emaSeries(closes, ind.slowPeriod)
-      const macd = closes.map((_, i) =>
-        fast[i] == null || slow[i] == null ? null : (fast[i] as number) - (slow[i] as number),
-      )
-      const macdNums = macd.map((v) => (v == null ? 0 : v))
-      const signalRaw = emaSeries(macdNums, ind.signalPeriod)
-      const signal = macd.map((v, i) =>
-        v == null || signalRaw[i] == null ? null : signalRaw[i],
-      )
-      const hist = macd.map((v, i) =>
-        v == null || signal[i] == null ? null : (v as number) - (signal[i] as number),
-      )
-      map[ind.id] = { main: macd, signal, hist }
-    } else if (ind.kind === 'bb') {
-      const mid = smaSeries(closes, ind.period)
-      const upper: Array<number | null> = new Array(closes.length).fill(null)
-      const lower: Array<number | null> = new Array(closes.length).fill(null)
-      for (let i = 0; i < closes.length; i++) {
-        if (mid[i] == null || i + 1 < ind.period) continue
-        let sumSq = 0
-        for (let j = i - ind.period + 1; j <= i; j++) {
-          const d = closes[j] - (mid[i] as number)
-          sumSq += d * d
-        }
-        const std = Math.sqrt(sumSq / ind.period)
-        upper[i] = (mid[i] as number) + ind.mult * std
-        lower[i] = (mid[i] as number) - ind.mult * std
-      }
-      map[ind.id] = { mid, upper, lower, main: mid }
-    }
+    map[ind.id] = computeIndicatorPack(bars, ind)
   }
   return map
 }
@@ -198,11 +117,11 @@ export function parseSimpleIfLine(
     // id.output
     const [ref, outRaw] = t.split('.')
     if (!ids.has(ref) && !indicators.some((i) => i.id === ref)) return null
-    const allowed = ['main', 'signal', 'hist', 'upper', 'mid', 'lower'] as const
-    type Out = (typeof allowed)[number]
-    const output: Out = allowed.includes(outRaw as Out)
-      ? (outRaw as Out)
-      : 'main'
+    const output = parseOutputKey(
+      ALL_OUTPUT_KEYS.includes(outRaw as (typeof ALL_OUTPUT_KEYS)[number])
+        ? outRaw
+        : 'main',
+    )
     return { type: 'indicator', ref, output }
   }
 
@@ -260,17 +179,6 @@ function resolveRule(
     return parseSimpleIfLine(ifLine, indicators) ?? fallback
   }
   return fallback
-}
-
-function toChartData(
-  bars: Bar[],
-  values: Array<number | null>,
-): Array<{ time: number; value: number } | { time: number }> {
-  return values.map((v, i) =>
-    v == null || !Number.isFinite(v)
-      ? { time: bars[i].time }
-      : { time: bars[i].time, value: v },
-  )
 }
 
 export function runBuilderSpec(
@@ -495,104 +403,7 @@ export function runBuilderSpec(
   for (const ind of spec.indicators) {
     const pack = series[ind.id]
     if (!pack) continue
-    if (ind.kind === 'rsi') {
-      indicators.push({
-        id: ind.id,
-        title: ind.label,
-        pane: 'separate',
-        paneId: `rsi-${ind.id}`,
-        visible: ind.visible,
-        color: ind.color,
-        style: 'line',
-        lineWidth: 2,
-        data: toChartData(bars, pack.main),
-      })
-    } else if (ind.kind === 'macd') {
-      const paneId = `macd-${ind.id}`
-      indicators.push(
-        {
-          id: `${ind.id}-macd`,
-          title: 'MACD',
-          pane: 'separate',
-          paneId,
-          visible: ind.visible,
-          color: ind.color,
-          style: 'line',
-          lineWidth: 2,
-          data: toChartData(bars, pack.main),
-        },
-        {
-          id: `${ind.id}-sig`,
-          title: 'Sinal',
-          pane: 'separate',
-          paneId,
-          visible: ind.visible,
-          color: '#d97706',
-          style: 'line',
-          lineWidth: 1,
-          data: toChartData(bars, pack.signal ?? []),
-        },
-        {
-          id: `${ind.id}-hist`,
-          title: 'Hist',
-          pane: 'separate',
-          paneId,
-          visible: ind.visible,
-          color: '#94a3b8',
-          style: 'histogram',
-          lineWidth: 1,
-          data: toChartData(bars, pack.hist ?? []),
-        },
-      )
-    } else if (ind.kind === 'bb') {
-      indicators.push(
-        {
-          id: `${ind.id}-mid`,
-          title: `${ind.label} mid`,
-          pane: 'overlay',
-          paneId: 'price',
-          visible: ind.visible,
-          color: ind.color,
-          style: 'line',
-          lineWidth: 1,
-          data: toChartData(bars, pack.mid ?? pack.main),
-        },
-        {
-          id: `${ind.id}-up`,
-          title: 'BB upper',
-          pane: 'overlay',
-          paneId: 'price',
-          visible: ind.visible,
-          color: '#64748b',
-          style: 'line',
-          lineWidth: 1,
-          data: toChartData(bars, pack.upper ?? []),
-        },
-        {
-          id: `${ind.id}-lo`,
-          title: 'BB lower',
-          pane: 'overlay',
-          paneId: 'price',
-          visible: ind.visible,
-          color: '#64748b',
-          style: 'line',
-          lineWidth: 1,
-          data: toChartData(bars, pack.lower ?? []),
-        },
-      )
-    } else {
-      indicators.push({
-        id: ind.id,
-        title: ind.label,
-        pane: 'overlay',
-        paneId: 'price',
-        visible: ind.visible,
-        color: ind.color,
-        style: 'line',
-        lineWidth: 2,
-        data: toChartData(bars, pack.main),
-      })
-    }
+    indicators.push(...packToChartIndicators(bars, ind, pack))
   }
 
   return {

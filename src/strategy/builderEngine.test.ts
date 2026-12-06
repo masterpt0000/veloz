@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { makeFixtureBars } from '../test/fixtures/bars'
-import { templateSmaCross, templateRsiMeanReversion } from './strategyTemplates'
+import {
+  templateSmaCross,
+  templateRsiMeanReversion,
+  templateRciReversal,
+  templateSupertrendStoch,
+} from './strategyTemplates'
 import { runBuilderSpec } from './builderEngine'
 import { defaultBuilderSpec } from './builderSpec'
 
@@ -51,5 +56,13 @@ describe('runBuilderSpec (regression)', () => {
     const result = runBuilderSpec(bars, defaultBuilderSpec(), 10_000)
     expect(result.barCount).toBe(400)
     expect(Array.isArray(result.trades)).toBe(true)
+  })
+
+  it('RCI and SuperTrend templates run and emit chart series', () => {
+    const rci = runBuilderSpec(bars, templateRciReversal(), 10_000)
+    expect(rci.indicators.some((i) => i.title.includes('RCI'))).toBe(true)
+    const st = runBuilderSpec(bars, templateSupertrendStoch(), 10_000)
+    expect(st.indicators.length).toBeGreaterThan(0)
+    expect(st.barCount).toBe(400)
   })
 })

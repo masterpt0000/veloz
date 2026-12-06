@@ -1,79 +1,25 @@
-/** Default sample strategy: SMA crossover + overlay SMAs + RSI pane. */
-export const SAMPLE_STRATEGY_CODE = `/**
- * Veloz strategy API
- * -----------------
- * Export \`strategy(bars)\` returning:
- *
- * {
- *   signals: Array<{ time, side: 'buy'|'sell', label? }>,
- *   indicators?: Array<{
- *     id: string,
- *     title: string,
- *     values: Array<number|null> | Array<{ time, value }>,  // null = gap
- *     pane: 'overlay' | 'separate',   // overlay = on candles; separate = sub-pane
- *     visible?: boolean,              // false = hide (default true)
- *     color?: string,
- *     style?: 'line' | 'histogram',
- *     lineWidth?: number,
- *     paneId?: string,                // group series in the same separate pane
- *   }>
- * }
- *
- * Show/hide: set visible:false in code, or use the Indicadores toggles in the UI.
- * Pane: 'overlay' for SMA/EMA on price; 'separate' for RSI/MACD below.
- */
-function sma(values, period, end) {
-  if (end + 1 < period) return null;
-  let sum = 0;
-  for (let i = end - period + 1; i <= end; i++) sum += values[i];
-  return sum / period;
-}
+import { ADVANCED_TA_HELP } from './indicators/advancedApi'
 
-function rsiSeries(closes, period) {
-  const out = new Array(closes.length).fill(null);
-  if (closes.length <= period) return out;
-  let gain = 0;
-  let loss = 0;
-  for (let i = 1; i <= period; i++) {
-    const d = closes[i] - closes[i - 1];
-    if (d >= 0) gain += d;
-    else loss -= d;
-  }
-  let avgGain = gain / period;
-  let avgLoss = loss / period;
-  out[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-  for (let i = period + 1; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1];
-    const g = d > 0 ? d : 0;
-    const l = d < 0 ? -d : 0;
-    avgGain = (avgGain * (period - 1) + g) / period;
-    avgLoss = (avgLoss * (period - 1) + l) / period;
-    out[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-  }
-  return out;
-}
-
+/** Default sample strategy: SMA crossover + overlay SMAs + RSI pane (uses `ta`). */
+export const SAMPLE_STRATEGY_CODE = `${ADVANCED_TA_HELP}
 export function strategy(bars) {
   const fastPeriod = 12;
   const slowPeriod = 48;
   const rsiPeriod = 14;
   const closes = bars.map((b) => b.close);
   const signals = [];
-  const smaFast = new Array(bars.length).fill(null);
-  const smaSlow = new Array(bars.length).fill(null);
+  const smaFast = ta.sma(closes, fastPeriod);
+  const smaSlow = ta.sma(closes, slowPeriod);
+  const rsi = ta.rsi(closes, rsiPeriod);
 
-  let prevFast = null;
-  let prevSlow = null;
   let position = 0; // 0 flat, 1 long
 
-  for (let i = 0; i < bars.length; i++) {
-    const fast = sma(closes, fastPeriod, i);
-    const slow = sma(closes, slowPeriod, i);
-    smaFast[i] = fast;
-    smaSlow[i] = slow;
+  for (let i = 1; i < bars.length; i++) {
+    const fast = smaFast[i];
+    const slow = smaSlow[i];
+    const prevFast = smaFast[i - 1];
+    const prevSlow = smaSlow[i - 1];
     if (fast == null || slow == null || prevFast == null || prevSlow == null) {
-      prevFast = fast;
-      prevSlow = slow;
       continue;
     }
 
@@ -87,12 +33,7 @@ export function strategy(bars) {
       signals.push({ time: bars[i].time, side: 'sell', label: 'SMA↓' });
       position = 0;
     }
-
-    prevFast = fast;
-    prevSlow = slow;
   }
-
-  const rsi = rsiSeries(closes, rsiPeriod);
 
   return {
     signals,

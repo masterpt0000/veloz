@@ -77,10 +77,19 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             </li>
           ))}
         </ul>
-        <p className="shortcuts-foot muted">
-          Também pode usar o botão <strong>Atalhos</strong> na barra superior e o
-          interruptor de tema.
-        </p>
+        <div className="shortcuts-foot muted">
+          <p>
+            Também pode usar o botão <strong>Atalhos</strong> na barra superior e o
+            interruptor de tema.
+          </p>
+          <p>
+            <strong>Indicadores:</strong> no Builder escolha SMA/EMA/WMA/HMA/DEMA/TEMA,
+            RSI, MACD, Bollinger, Stoch/StochRSI, ATR, ADX, CCI, %R, MFI, OBV, VWAP,
+            Donchian, Keltner, SuperTrend, Ichimoku, PSAR, ROC, Momentum, Aroon, CMF,
+            Z-score, LinReg e RCI. Em Avançado use o objeto <code>ta</code> (ex.{' '}
+            <code>ta.rci(closes, 10)</code>).
+          </p>
+        </div>
       </div>
     </div>
   )

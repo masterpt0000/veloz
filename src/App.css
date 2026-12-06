@@ -466,6 +466,25 @@ html[data-theme='dark'] .api-alert-banner.danger {
   font-size: 0.75rem;
 }
 
+.builder-ind-help {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 0.7rem;
+  line-height: 1.35;
+  opacity: 0.85;
+}
+
+.params-none {
+  font-size: 0.75rem;
+  padding-bottom: 6px;
+}
+
+@media (max-width: 720px) {
+  .simple-indicator-row select {
+    max-width: 100%;
+  }
+}
+
 .simple-field input[type='text'] {
   padding: 7px 9px;
   border-radius: 10px;

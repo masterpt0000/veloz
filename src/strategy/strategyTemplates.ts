@@ -170,6 +170,119 @@ export function templateBbBreakout(): VelozBuilderSpec {
   }
 }
 
+/** RCI short mean-reversion: buy when RCI10 crosses up through −80. */
+export function templateRciReversal(): VelozBuilderSpec {
+  const rci = defaultBuilderIndicator('rci', {
+    id: 'rci10',
+    period: 10,
+    label: 'RCI 10',
+    color: '#0369a1',
+  })
+  const rciMid = defaultBuilderIndicator('rci', {
+    id: 'rci30',
+    period: 30,
+    label: 'RCI 30',
+    color: '#d97706',
+  })
+  return {
+    version: 1,
+    name: 'RCI Reversal 10/30',
+    indicators: [rci, rciMid],
+    rules: {
+      long: {
+        join: 'and',
+        parts: [
+          {
+            left: { type: 'indicator', ref: rci.id, output: 'main' },
+            right: { type: 'constant', value: -80 },
+            op: 'cross_up',
+          },
+          {
+            left: { type: 'indicator', ref: rciMid.id, output: 'main' },
+            right: { type: 'constant', value: 0 },
+            op: 'lt',
+          },
+        ],
+      },
+      short: null,
+      exitLong: {
+        join: 'and',
+        parts: [
+          {
+            left: { type: 'indicator', ref: rci.id, output: 'main' },
+            right: { type: 'constant', value: 80 },
+            op: 'cross_up',
+          },
+        ],
+      },
+      exitShort: null,
+      longIf: null,
+      shortIf: null,
+      exitLongIf: null,
+      exitShortIf: null,
+    },
+    risk: { takeProfitPct: 2, stopLossPct: 1.5, trailingStopPct: 0 },
+  }
+}
+
+/** SuperTrend flip + Stochastic confirmation. */
+export function templateSupertrendStoch(): VelozBuilderSpec {
+  const st = defaultBuilderIndicator('supertrend', {
+    id: 'st10',
+    atrPeriod: 10,
+    factor: 3,
+    label: 'ST 10×3',
+    color: '#0f766e',
+  })
+  const stoch = defaultBuilderIndicator('stoch', {
+    id: 'stoch14',
+    period: 14,
+    smooth: 3,
+    signalPeriod: 3,
+    label: 'Stoch 14',
+    color: '#7c3aed',
+  })
+  return {
+    version: 1,
+    name: 'SuperTrend + Stoch',
+    indicators: [st, stoch],
+    rules: {
+      long: {
+        join: 'and',
+        parts: [
+          {
+            left: { type: 'indicator', ref: st.id, output: 'signal' },
+            right: { type: 'constant', value: 0 },
+            op: 'cross_up',
+          },
+          {
+            left: { type: 'indicator', ref: stoch.id, output: 'k' },
+            right: { type: 'constant', value: 20 },
+            op: 'gt',
+          },
+        ],
+      },
+      short: null,
+      exitLong: {
+        join: 'and',
+        parts: [
+          {
+            left: { type: 'indicator', ref: st.id, output: 'signal' },
+            right: { type: 'constant', value: 0 },
+            op: 'cross_down',
+          },
+        ],
+      },
+      exitShort: null,
+      longIf: null,
+      shortIf: null,
+      exitLongIf: null,
+      exitShortIf: null,
+    },
+    risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 2 },
+  }
+}
+
 export interface StrategyTemplateMeta {
   id: string
   name: string
@@ -206,6 +319,18 @@ export const STRATEGY_TEMPLATES: StrategyTemplateMeta[] = [
       return makeBuilder(spec.name, spec)
     },
   },
+  {
+    id: 'rci_reversal',
+    name: 'RCI Reversal 10/30',
+    description: 'RCI 10 cruza −80 com RCI 30 negativo — estilo mean-reversion',
+    build: () => makeBuilder('RCI Reversal 10/30', templateRciReversal()),
+  },
+  {
+    id: 'supertrend_stoch',
+    name: 'SuperTrend + Stoch',
+    description: 'Viragem SuperTrend confirmada pelo estocástico',
+    build: () => makeBuilder('SuperTrend + Stoch', templateSupertrendStoch()),
+  },
 ]
 
 /** Seed helpers: ensure library contains these named builder templates once. */
@@ -218,6 +343,8 @@ export function ensureTemplateStrategies(
     templateSmaCross,
     templateRsiMeanReversion,
     templateBbBreakout,
+    templateRciReversal,
+    templateSupertrendStoch,
   ]) {
     const spec = t()
     if (names.has(spec.name)) continue

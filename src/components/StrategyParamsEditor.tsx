@@ -7,6 +7,7 @@ import type {
   BuilderIndicator,
   VelozBuilderSpec,
 } from '../strategy/builderSpec'
+import { IndicatorParamFields } from './IndicatorParamFields'
 
 interface StrategyParamsEditorProps {
   spec: VelozBuilderSpec
@@ -57,53 +58,10 @@ export function StrategyParamsEditor({
             <span className="params-ind-label" title={ind.id}>
               {ind.label || ind.id}
             </span>
-            {ind.kind === 'macd' ? (
-              <>
-                <NumField
-                  label="Rápida"
-                  value={ind.fastPeriod}
-                  onChange={(v) =>
-                    updateIndicatorAt(index, (x) => ({ ...x, fastPeriod: v }))
-                  }
-                />
-                <NumField
-                  label="Lenta"
-                  value={ind.slowPeriod}
-                  onChange={(v) =>
-                    updateIndicatorAt(index, (x) => ({ ...x, slowPeriod: v }))
-                  }
-                />
-                <NumField
-                  label="Sinal"
-                  value={ind.signalPeriod}
-                  onChange={(v) =>
-                    updateIndicatorAt(index, (x) => ({ ...x, signalPeriod: v }))
-                  }
-                />
-              </>
-            ) : (
-              <NumField
-                label="Período"
-                value={ind.period}
-                onChange={(v) =>
-                  updateIndicatorAt(index, (x) => ({
-                    ...x,
-                    period: v,
-                    label: `${x.kind.toUpperCase()} ${v}`,
-                  }))
-                }
-              />
-            )}
-            {ind.kind === 'bb' && (
-              <NumField
-                label="Mult"
-                value={ind.mult}
-                step={0.1}
-                onChange={(v) =>
-                  updateIndicatorAt(index, (x) => ({ ...x, mult: v }))
-                }
-              />
-            )}
+            <IndicatorParamFields
+              ind={ind}
+              onChange={(next) => updateIndicatorAt(index, () => next)}
+            />
           </li>
         ))}
       </ul>
