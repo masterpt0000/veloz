@@ -13,7 +13,7 @@ import type {
 } from '../types'
 import {
   normalizeBuilderSpec,
-  parseOutputKey,
+  type BarField,
   type BuilderCondition,
   type BuilderExpr,
   type BuilderIndicator,
@@ -26,9 +26,17 @@ import {
   packToChartIndicators,
   type SeriesPack,
 } from './indicators/compute'
-import { ALL_OUTPUT_KEYS } from './indicators/meta'
+import { resolveFieldAlias } from './ifLineCompletions'
 
 type SeriesMap = Record<string, SeriesPack>
+
+type BarArrays = {
+  open: number[]
+  high: number[]
+  low: number[]
+  close: number[]
+  volume: number[]
+}
 
 function buildSeries(bars: Bar[], indicators: BuilderIndicator[]): SeriesMap {
   const map: SeriesMap = {}
@@ -41,10 +49,11 @@ function buildSeries(bars: Bar[], indicators: BuilderIndicator[]): SeriesMap {
 function resolveOp(
   op: BuilderOperand,
   i: number,
-  closes: number[],
+  barsArr: BarArrays,
   series: SeriesMap,
 ): number | null {
-  if (op.type === 'close') return closes[i]
+  if (op.type === 'close') return barsArr.close[i]
+  if (op.type === 'bar') return barsArr[op.field][i]
   if (op.type === 'constant') return op.value
   const pack = series[op.ref]
   if (!pack) return null
@@ -58,11 +67,11 @@ function resolveOp(
 function condAt(
   c: BuilderCondition,
   i: number,
-  closes: number[],
+  barsArr: BarArrays,
   series: SeriesMap,
 ): boolean {
-  const left = resolveOp(c.left, i, closes, series)
-  const right = resolveOp(c.right, i, closes, series)
+  const left = resolveOp(c.left, i, barsArr, series)
+  const right = resolveOp(c.right, i, barsArr, series)
   if (left == null || right == null) return false
   switch (c.op) {
     case 'gt':
@@ -75,15 +84,15 @@ function condAt(
       return left <= right
     case 'cross_up': {
       if (i === 0) return false
-      const lp = resolveOp(c.left, i - 1, closes, series)
-      const rp = resolveOp(c.right, i - 1, closes, series)
+      const lp = resolveOp(c.left, i - 1, barsArr, series)
+      const rp = resolveOp(c.right, i - 1, barsArr, series)
       if (lp == null || rp == null) return false
       return lp <= rp && left > right
     }
     case 'cross_down': {
       if (i === 0) return false
-      const lp = resolveOp(c.left, i - 1, closes, series)
-      const rp = resolveOp(c.right, i - 1, closes, series)
+      const lp = resolveOp(c.left, i - 1, barsArr, series)
+      const rp = resolveOp(c.right, i - 1, barsArr, series)
       if (lp == null || rp == null) return false
       return lp >= rp && left < right
     }
@@ -99,8 +108,13 @@ export function parseSimpleIfLine(
 ): BuilderExpr | null {
   const src = line.trim()
   if (!src) return null
-  const ids = new Set(indicators.map((i) => i.id))
+  const byId = new Map(indicators.map((i) => [i.id, i]))
+  const ids = new Set(byId.keys())
   ids.add('close')
+  ids.add('open')
+  ids.add('high')
+  ids.add('low')
+  ids.add('volume')
 
   // Split by and/or (case insensitive) keeping separators
   const joinMatch = /\s+(and|or)\s+/i.exec(src)
@@ -113,15 +127,15 @@ export function parseSimpleIfLine(
     const t = tok.trim()
     if (!t) return null
     if (t === 'close' || t === 'c') return { type: 'close' }
+    if (t === 'open' || t === 'high' || t === 'low' || t === 'volume') {
+      return { type: 'bar', field: t as BarField }
+    }
     if (/^-?\d+(\.\d+)?$/.test(t)) return { type: 'constant', value: Number(t) }
     // id.output
     const [ref, outRaw] = t.split('.')
-    if (!ids.has(ref) && !indicators.some((i) => i.id === ref)) return null
-    const output = parseOutputKey(
-      ALL_OUTPUT_KEYS.includes(outRaw as (typeof ALL_OUTPUT_KEYS)[number])
-        ? outRaw
-        : 'main',
-    )
+    if (!ids.has(ref) && !byId.has(ref)) return null
+    const ind = byId.get(ref)
+    const output = resolveFieldAlias(ind?.kind, outRaw)
     return { type: 'indicator', ref, output }
   }
 
@@ -160,14 +174,14 @@ export function parseSimpleIfLine(
 function evalExpr(
   expr: BuilderExpr | null,
   i: number,
-  closes: number[],
+  barsArr: BarArrays,
   series: SeriesMap,
 ): boolean {
   if (!expr || !expr.parts.length) return false
   if (expr.join === 'or') {
-    return expr.parts.some((p) => condAt(p, i, closes, series))
+    return expr.parts.some((p) => condAt(p, i, barsArr, series))
   }
-  return expr.parts.every((p) => condAt(p, i, closes, series))
+  return expr.parts.every((p) => condAt(p, i, barsArr, series))
 }
 
 function resolveRule(
@@ -189,9 +203,16 @@ export function runBuilderSpec(
   const started = performance.now()
   const spec = normalizeBuilderSpec(rawSpec)
   const n = bars.length
-  const closes = bars.map((b) => b.close)
-  const highs = bars.map((b) => b.high)
-  const lows = bars.map((b) => b.low)
+  const barsArr: BarArrays = {
+    open: bars.map((b) => b.open),
+    high: bars.map((b) => b.high),
+    low: bars.map((b) => b.low),
+    close: bars.map((b) => b.close),
+    volume: bars.map((b) => b.volume),
+  }
+  const closes = barsArr.close
+  const highs = barsArr.high
+  const lows = barsArr.low
   const series = buildSeries(bars, spec.indicators)
 
   const longE = resolveRule(spec.rules.longIf, spec.rules.long, spec.indicators)
@@ -264,10 +285,10 @@ export function runBuilderSpec(
     const h = highs[i]
     const l = lows[i]
     const t = bars[i].time
-    const wantLong = evalExpr(longE, i, closes, series)
-    const wantShort = evalExpr(shortE, i, closes, series)
-    const exitLong = evalExpr(exitLE, i, closes, series)
-    const exitShort = evalExpr(exitSE, i, closes, series)
+    const wantLong = evalExpr(longE, i, barsArr, series)
+    const wantShort = evalExpr(shortE, i, barsArr, series)
+    const exitLong = evalExpr(exitLE, i, barsArr, series)
+    const exitShort = evalExpr(exitSE, i, barsArr, series)
 
     if (!pos.side) {
       if (wantLong) {

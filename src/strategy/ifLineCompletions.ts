@@ -1,0 +1,266 @@
+/**
+ * If-line autocomplete: identifier + field suggestions for builder expressions.
+ * Field insert names are what parseSimpleIfLine accepts (canonical + aliases).
+ */
+
+import type { BuilderIndicator } from './builderSpec'
+import type { BuilderIndicatorKind, BuilderOutputKey } from './indicators/meta'
+import { BUILDER_INDICATOR_KINDS, INDICATOR_META } from './indicators/meta'
+
+export interface FieldSuggestion {
+  /** Text inserted after `id.` */
+  insert: string
+  /** Canonical pack key used by the engine. */
+  outputKey: BuilderOutputKey
+  description: string
+}
+
+export interface IdentSuggestion {
+  insert: string
+  description: string
+  kind: 'builtin' | 'indicator'
+}
+
+/** Built-in bar series available in if-lines. */
+export const BUILTIN_IDENTIFIERS: IdentSuggestion[] = [
+  { insert: 'close', description: 'Preço de fecho', kind: 'builtin' },
+  { insert: 'open', description: 'Preço de abertura', kind: 'builtin' },
+  { insert: 'high', description: 'Máximo da barra', kind: 'builtin' },
+  { insert: 'low', description: 'Mínimo da barra', kind: 'builtin' },
+  { insert: 'volume', description: 'Volume da barra', kind: 'builtin' },
+]
+
+/**
+ * Per-kind field catalog for autocomplete.
+ * `insert` is what the user types; `outputKey` is the SeriesPack key.
+ * Keep in sync with computeIndicatorPack — tests enforce this.
+ */
+export const FIELD_CATALOG: Record<BuilderIndicatorKind, FieldSuggestion[]> = {
+  sma: [{ insert: 'main', outputKey: 'main', description: 'Valor da SMA' }],
+  ema: [{ insert: 'main', outputKey: 'main', description: 'Valor da EMA' }],
+  wma: [{ insert: 'main', outputKey: 'main', description: 'Valor da WMA' }],
+  hma: [{ insert: 'main', outputKey: 'main', description: 'Valor da HMA' }],
+  dema: [{ insert: 'main', outputKey: 'main', description: 'Valor da DEMA' }],
+  tema: [{ insert: 'main', outputKey: 'main', description: 'Valor da TEMA' }],
+  rsi: [{ insert: 'main', outputKey: 'main', description: 'RSI (0–100)' }],
+  macd: [
+    { insert: 'macd', outputKey: 'main', description: 'Linha MACD' },
+    { insert: 'main', outputKey: 'main', description: 'Linha MACD (alias)' },
+    { insert: 'signal', outputKey: 'signal', description: 'Linha de sinal' },
+    { insert: 'hist', outputKey: 'hist', description: 'Histograma' },
+  ],
+  bb: [
+    { insert: 'upper', outputKey: 'upper', description: 'Banda superior' },
+    { insert: 'mid', outputKey: 'mid', description: 'Média (basis)' },
+    { insert: 'basis', outputKey: 'mid', description: 'Média (alias de mid)' },
+    { insert: 'lower', outputKey: 'lower', description: 'Banda inferior' },
+    { insert: 'pctb', outputKey: 'percentB', description: '%B (posição nas bandas)' },
+    {
+      insert: 'percentB',
+      outputKey: 'percentB',
+      description: '%B (nome canónico)',
+    },
+    { insert: 'bandwidth', outputKey: 'bandwidth', description: 'Largura das bandas' },
+  ],
+  stoch: [
+    { insert: 'k', outputKey: 'k', description: '%K' },
+    { insert: 'd', outputKey: 'd', description: '%D' },
+    { insert: 'main', outputKey: 'main', description: '%K (alias)' },
+  ],
+  stochrsi: [
+    { insert: 'k', outputKey: 'k', description: 'StochRSI %K' },
+    { insert: 'd', outputKey: 'd', description: 'StochRSI %D' },
+    { insert: 'main', outputKey: 'main', description: '%K (alias)' },
+  ],
+  atr: [{ insert: 'main', outputKey: 'main', description: 'ATR' }],
+  adx: [
+    { insert: 'adx', outputKey: 'main', description: 'ADX' },
+    { insert: 'main', outputKey: 'main', description: 'ADX (alias)' },
+    { insert: 'plus_di', outputKey: 'plusDI', description: '+DI' },
+    { insert: 'plusDI', outputKey: 'plusDI', description: '+DI (canónico)' },
+    { insert: 'minus_di', outputKey: 'minusDI', description: '−DI' },
+    { insert: 'minusDI', outputKey: 'minusDI', description: '−DI (canónico)' },
+  ],
+  cci: [{ insert: 'main', outputKey: 'main', description: 'CCI' }],
+  willr: [{ insert: 'main', outputKey: 'main', description: 'Williams %R' }],
+  mfi: [{ insert: 'main', outputKey: 'main', description: 'MFI' }],
+  obv: [{ insert: 'main', outputKey: 'main', description: 'OBV' }],
+  vwap: [{ insert: 'main', outputKey: 'main', description: 'VWAP' }],
+  donchian: [
+    { insert: 'upper', outputKey: 'upper', description: 'Canal superior' },
+    { insert: 'mid', outputKey: 'mid', description: 'Meio do canal' },
+    { insert: 'lower', outputKey: 'lower', description: 'Canal inferior' },
+    { insert: 'main', outputKey: 'main', description: 'Mid (alias)' },
+  ],
+  keltner: [
+    { insert: 'upper', outputKey: 'upper', description: 'Banda superior' },
+    { insert: 'mid', outputKey: 'mid', description: 'EMA central' },
+    { insert: 'lower', outputKey: 'lower', description: 'Banda inferior' },
+    { insert: 'main', outputKey: 'main', description: 'Mid (alias)' },
+  ],
+  supertrend: [
+    { insert: 'main', outputKey: 'main', description: 'Linha SuperTrend' },
+    { insert: 'signal', outputKey: 'signal', description: 'Direção (+1 / −1)' },
+  ],
+  ichimoku: [
+    { insert: 'tenkan', outputKey: 'tenkan', description: 'Tenkan-sen' },
+    { insert: 'kijun', outputKey: 'kijun', description: 'Kijun-sen' },
+    { insert: 'senkouA', outputKey: 'senkouA', description: 'Senkou Span A' },
+    { insert: 'senkouB', outputKey: 'senkouB', description: 'Senkou Span B' },
+    { insert: 'chikou', outputKey: 'chikou', description: 'Chikou Span' },
+    { insert: 'main', outputKey: 'main', description: 'Tenkan (alias)' },
+  ],
+  psar: [{ insert: 'main', outputKey: 'main', description: 'Parabolic SAR' }],
+  roc: [{ insert: 'main', outputKey: 'main', description: 'Rate of Change' }],
+  mom: [{ insert: 'main', outputKey: 'main', description: 'Momentum' }],
+  aroon: [
+    { insert: 'aroonUp', outputKey: 'aroonUp', description: 'Aroon Up' },
+    { insert: 'aroonDown', outputKey: 'aroonDown', description: 'Aroon Down' },
+    { insert: 'main', outputKey: 'main', description: 'Oscilador (Up − Down)' },
+  ],
+  cmf: [{ insert: 'main', outputKey: 'main', description: 'Chaikin Money Flow' }],
+  zscore: [{ insert: 'main', outputKey: 'main', description: 'Z-score' }],
+  linreg: [{ insert: 'main', outputKey: 'main', description: 'Inclinação LinReg' }],
+  rci: [{ insert: 'main', outputKey: 'main', description: 'RCI (−100…100)' }],
+}
+
+/** Resolve a typed field token (canonical or alias) to an engine output key. */
+export function resolveFieldAlias(
+  kind: BuilderIndicatorKind | undefined,
+  raw: string | undefined,
+): BuilderOutputKey {
+  if (!raw) return 'main'
+  const catalog = kind ? FIELD_CATALOG[kind] : null
+  if (catalog) {
+    const hit = catalog.find((f) => f.insert === raw)
+    if (hit) return hit.outputKey
+  }
+  // Fallback: accept any BuilderOutputKey literally
+  const metaOuts = kind
+    ? INDICATOR_META[kind].outputs.map((o) => o.key)
+    : []
+  if ((metaOuts as string[]).includes(raw)) return raw as BuilderOutputKey
+  return 'main'
+}
+
+export function fieldsForKind(kind: BuilderIndicatorKind): FieldSuggestion[] {
+  return FIELD_CATALOG[kind]
+}
+
+/** Unique output keys declared for a kind (for drift tests vs compute pack). */
+export function uniqueOutputKeys(kind: BuilderIndicatorKind): BuilderOutputKey[] {
+  const keys = new Set<BuilderOutputKey>()
+  for (const f of FIELD_CATALOG[kind]) keys.add(f.outputKey)
+  return [...keys]
+}
+
+export type CompletionMode = 'field' | 'ident' | null
+
+export interface CompletionContext {
+  mode: CompletionMode
+  /** Start index of the token being completed. */
+  start: number
+  /** End index (= cursor). */
+  end: number
+  /** Text before the cursor for the active token (after last non-id char, or after `.`). */
+  query: string
+  /** Indicator id when mode === 'field'. */
+  indicatorId?: string
+  indicator?: BuilderIndicator
+  items: Array<FieldSuggestion | IdentSuggestion>
+}
+
+const ID_CHAR = /[A-Za-z0-9_]/
+
+/**
+ * Analyze text + cursor for autocomplete.
+ * - After `knownId.` → field suggestions (filtered by query after the dot)
+ * - While typing an identifier → builtins + indicator ids
+ */
+export function analyzeIfLineCompletion(
+  text: string,
+  cursor: number,
+  indicators: BuilderIndicator[],
+): CompletionContext | null {
+  const end = Math.max(0, Math.min(cursor, text.length))
+  // Walk back over identifier chars
+  let i = end
+  while (i > 0 && ID_CHAR.test(text[i - 1])) i -= 1
+  const token = text.slice(i, end)
+
+  // Field mode: …id.partial
+  if (i > 0 && text[i - 1] === '.') {
+    let j = i - 1
+    // skip the dot
+    j -= 0 // j points at '.'
+    let idEnd = j
+    let idStart = j
+    while (idStart > 0 && ID_CHAR.test(text[idStart - 1])) idStart -= 1
+    const indicatorId = text.slice(idStart, idEnd)
+    if (!indicatorId) return null
+    const indicator = indicators.find((ind) => ind.id === indicatorId)
+    if (!indicator) return null
+    const fields = fieldsForKind(indicator.kind)
+    const q = token.toLowerCase()
+    const items = fields.filter((f) => !q || f.insert.toLowerCase().startsWith(q))
+    return {
+      mode: 'field',
+      start: i,
+      end,
+      query: token,
+      indicatorId,
+      indicator,
+      items,
+    }
+  }
+
+  // Ident mode: only when token looks like an identifier start (or empty after operator/space)
+  // Show suggestions when we have at least 1 char, or just typed nothing after a separator
+  const before = i > 0 ? text[i - 1] : ''
+  const atBoundary = i === 0 || /[\s(<>!=]/.test(before)
+  const afterLogic =
+    /\band\s$/i.test(text.slice(Math.max(0, i - 4), i)) ||
+    /\bor\s$/i.test(text.slice(Math.max(0, i - 3), i))
+
+  if (!token && !atBoundary && !afterLogic) return null
+  if (!token && before && !/[\s(]/.test(before) && !afterLogic) return null
+
+  // Don't open ident menu mid-number
+  if (/^\d/.test(token)) return null
+
+  const idents: IdentSuggestion[] = [
+    ...BUILTIN_IDENTIFIERS,
+    ...indicators.map((ind) => ({
+      insert: ind.id,
+      description: `${INDICATOR_META[ind.kind].label} · ${ind.label}`,
+      kind: 'indicator' as const,
+    })),
+  ]
+  const q = token.toLowerCase()
+  const items = idents.filter((x) => !q || x.insert.toLowerCase().startsWith(q))
+  // Require at least one char for ident suggestions to avoid noisy empty popups,
+  // unless the user just typed a space after and/or (still need a char).
+  if (!token) return null
+  if (!items.length) return null
+
+  return {
+    mode: 'ident',
+    start: i,
+    end,
+    query: token,
+    items,
+  }
+}
+
+/** Apply a suggestion into the text at the completion range. */
+export function applyCompletion(
+  text: string,
+  ctx: CompletionContext,
+  insert: string,
+): { next: string; cursor: number } {
+  const next = text.slice(0, ctx.start) + insert + text.slice(ctx.end)
+  return { next, cursor: ctx.start + insert.length }
+}
+
+/** Exhaustive kind list used by drift tests. */
+export const COMPLETION_KINDS = BUILDER_INDICATOR_KINDS

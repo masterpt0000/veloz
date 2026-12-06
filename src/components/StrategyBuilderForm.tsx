@@ -16,6 +16,7 @@ import {
   type BuilderOutputKey,
   type VelozBuilderSpec,
 } from '../strategy/builderSpec'
+import { IfLineAutocomplete } from './IfLineAutocomplete'
 import { IndicatorParamFields } from './IndicatorParamFields'
 import { StrategyParamsEditor } from './StrategyParamsEditor'
 
@@ -303,45 +304,6 @@ function DraftTextField({
   )
 }
 
-function IfLineField({
-  value,
-  onChange,
-}: {
-  value: string | null
-  onChange: (next: string | null) => void
-}) {
-  const external = value ?? ''
-  const [draft, setDraft] = useState(external)
-  const [focused, setFocused] = useState(false)
-
-  useEffect(() => {
-    if (!focused) setDraft(external)
-  }, [external, focused])
-
-  return (
-    <label className="simple-field">
-      <span>If-line (opcional, estilo backtest)</span>
-      <input
-        type="text"
-        placeholder="ex.: ema12 crosses ema48 and rsi14 > 40"
-        value={draft}
-        onFocus={() => setFocused(true)}
-        onChange={(e) => {
-          const next = e.target.value
-          setDraft(next)
-          onChange(next.trim() ? next : null)
-        }}
-        onBlur={() => {
-          setFocused(false)
-          const next = draft.trim() ? draft : null
-          setDraft(next ?? '')
-          onChange(next)
-        }}
-      />
-    </label>
-  )
-}
-
 function RuleBlock({
   title,
   expr,
@@ -409,7 +371,11 @@ function RuleBlock({
         </div>
       </div>
 
-      <IfLineField value={ifLine} onChange={onIf} />
+      <IfLineAutocomplete
+        value={ifLine}
+        onChange={onIf}
+        indicators={indicators}
+      />
 
       {active.parts.length > 1 && (
         <label className="simple-field narrow">
@@ -491,9 +457,13 @@ function OperandSelect({
   const key =
     value.type === 'close'
       ? 'close'
-      : value.type === 'constant'
-        ? 'constant'
-        : `${value.ref}:${value.output ?? 'main'}`
+      : value.type === 'bar'
+        ? value.field === 'close'
+          ? 'close'
+          : `bar:${value.field}`
+        : value.type === 'constant'
+          ? 'constant'
+          : `${value.ref}:${value.output ?? 'main'}`
 
   return (
     <>

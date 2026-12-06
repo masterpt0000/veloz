@@ -45,8 +45,11 @@ export type BuilderOp =
   | 'ge'
   | 'le'
 
+export type BarField = 'open' | 'high' | 'low' | 'close' | 'volume'
+
 export type BuilderOperand =
   | { type: 'close' }
+  | { type: 'bar'; field: BarField }
   | { type: 'constant'; value: number }
   | {
       type: 'indicator'
