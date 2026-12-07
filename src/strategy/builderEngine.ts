@@ -97,6 +97,9 @@ function resolveOp(
     }
     return Number.isFinite(v) ? v : null
   }
+  if (op.type === 'call') {
+    return evalNumCall(op.name, op.args, i, barsArr, series, env)
+  }
   if (op.type === 'constant') return op.value
   if (op.type === 'var') {
     const off = Math.max(0, op.offset ?? 0)
@@ -119,6 +122,118 @@ function resolveOp(
   if (!arr) return null
   const v = arr[idx]
   return v == null || !Number.isFinite(v) ? null : v
+}
+
+function requireIntPeriod(
+  op: BuilderOperand,
+  i: number,
+  barsArr: BarArrays,
+  series: SeriesMap,
+  env: VarEnv | null,
+): number | null {
+  const v = resolveOp(op, i, barsArr, series, env)
+  if (v == null || !Number.isFinite(v) || v < 1) return null
+  const n = Math.floor(v)
+  if (n !== v) return null
+  return n
+}
+
+function evalNumCall(
+  name: string,
+  args: BuilderOperand[],
+  i: number,
+  barsArr: BarArrays,
+  series: SeriesMap,
+  env: VarEnv | null,
+): number | null {
+  switch (name) {
+    case 'abs': {
+      const a = resolveOp(args[0], i, barsArr, series, env)
+      return a == null ? null : Math.abs(a)
+    }
+    case 'min': {
+      const a = resolveOp(args[0], i, barsArr, series, env)
+      const b = resolveOp(args[1], i, barsArr, series, env)
+      if (a == null || b == null) return null
+      return Math.min(a, b)
+    }
+    case 'max': {
+      const a = resolveOp(args[0], i, barsArr, series, env)
+      const b = resolveOp(args[1], i, barsArr, series, env)
+      if (a == null || b == null) return null
+      return Math.max(a, b)
+    }
+    case 'change': {
+      const a = resolveOp(args[0], i, barsArr, series, env)
+      const b = resolveOp(args[0], i - 1, barsArr, series, env)
+      if (a == null || b == null) return null
+      return a - b
+    }
+    case 'highest':
+    case 'lowest': {
+      const n = requireIntPeriod(args[1], i, barsArr, series, env)
+      if (n == null || i - (n - 1) < 0) return null
+      let best: number | null = null
+      for (let k = 0; k < n; k++) {
+        const v = resolveOp(args[0], i - k, barsArr, series, env)
+        if (v == null) return null
+        best =
+          best == null
+            ? v
+            : name === 'highest'
+              ? Math.max(best, v)
+              : Math.min(best, v)
+      }
+      return best
+    }
+    default:
+      return null
+  }
+}
+
+function evalBoolCall(
+  name: string,
+  args: BuilderOperand[],
+  i: number,
+  barsArr: BarArrays,
+  series: SeriesMap,
+  env: VarEnv | null,
+): boolean {
+  switch (name) {
+    case 'crossover': {
+      if (i === 0) return false
+      const a = resolveOp(args[0], i, barsArr, series, env)
+      const b = resolveOp(args[1], i, barsArr, series, env)
+      const ap = resolveOp(args[0], i - 1, barsArr, series, env)
+      const bp = resolveOp(args[1], i - 1, barsArr, series, env)
+      if (a == null || b == null || ap == null || bp == null) return false
+      return ap <= bp && a > b
+    }
+    case 'crossunder': {
+      if (i === 0) return false
+      const a = resolveOp(args[0], i, barsArr, series, env)
+      const b = resolveOp(args[1], i, barsArr, series, env)
+      const ap = resolveOp(args[0], i - 1, barsArr, series, env)
+      const bp = resolveOp(args[1], i - 1, barsArr, series, env)
+      if (a == null || b == null || ap == null || bp == null) return false
+      return ap >= bp && a < b
+    }
+    case 'rising':
+    case 'falling': {
+      const n = requireIntPeriod(args[1], i, barsArr, series, env)
+      if (n == null || i - n < 0) return false
+      for (let k = 0; k < n; k++) {
+        const cur = resolveOp(args[0], i - k, barsArr, series, env)
+        const prev = resolveOp(args[0], i - k - 1, barsArr, series, env)
+        if (cur == null || prev == null) return false
+        if (name === 'rising' && !(cur > prev)) return false
+        if (name === 'falling' && !(cur < prev)) return false
+      }
+      return true
+    }
+    default:
+      return false
+  }
 }
 
 function condAt(
@@ -185,7 +300,7 @@ function ifLineTreeToBuilderExpr(node: IfLineNode): BuilderExpr | null {
   if (node.kind === 'atom') {
     return { join: 'and', parts: [node.cond] }
   }
-  if (node.kind === 'boolVar') return null
+  if (node.kind === 'boolVar' || node.kind === 'callBool') return null
   // Flatten only when all children are atoms; otherwise keep a best-effort flat
   // view for UI/debug (evaluation uses the tree via resolveRule).
   if (node.parts.every((p) => p.kind === 'atom')) {
@@ -219,7 +334,8 @@ function isIfLineNode(p: unknown): p is IfLineNode {
     'kind' in p &&
     ((p as IfLineNode).kind === 'atom' ||
       (p as IfLineNode).kind === 'group' ||
-      (p as IfLineNode).kind === 'boolVar')
+      (p as IfLineNode).kind === 'boolVar' ||
+      (p as IfLineNode).kind === 'callBool')
   )
 }
 
@@ -242,6 +358,9 @@ function evalRule(
       if (idx < 0) return false
       const arr = env.boolSeries.get(expr.name)
       return arr?.[idx] === true
+    }
+    if (expr.kind === 'callBool') {
+      return evalBoolCall(expr.name, expr.args, i, barsArr, series, env)
     }
     if (!expr.parts.length) return false
     if (expr.join === 'or') {

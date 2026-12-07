@@ -6,6 +6,7 @@
 import type { BuilderIndicator } from './builderSpec'
 import type { BuilderIndicatorKind, BuilderOutputKey } from './indicators/meta'
 import { BUILDER_INDICATOR_KINDS, INDICATOR_META } from './indicators/meta'
+import { IF_LINE_FUNCTIONS } from './ifLineFunctions'
 
 export interface FieldSuggestion {
   /** Text inserted after `id.` */
@@ -256,6 +257,11 @@ export function analyzeIfLineCompletion(
 
   const idents: IdentSuggestion[] = [
     ...BUILTIN_IDENTIFIERS,
+    ...IF_LINE_FUNCTIONS.map((fn) => ({
+      insert: fn.name,
+      description: `${fn.insertHint} — ${fn.description}`,
+      kind: 'builtin' as const,
+    })),
     ...indicators.map((ind) => ({
       insert: ind.id,
       description: `${INDICATOR_META[ind.kind].label} · ${ind.label}`,

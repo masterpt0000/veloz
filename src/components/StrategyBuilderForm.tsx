@@ -231,11 +231,10 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
       />
 
       <p className="muted builder-hint">
-        If-lines: <code>ema &gt; ema[1]</code>, variáveis{' '}
-        <code>trend = ema &gt; ema[1]</code> reutilizáveis em entrada/saída,{' '}
-        <code>close[1]</code>, aritmética <code>ema - ema[1] &gt; 0</code>,{' '}
-        <code>and</code>/<code>or</code>. Bare <code>id</code> ={' '}
-        <code>id.main</code>. Erros inline; warmup NaN não dispara.
+        If-lines: <code>ema &gt; ema[1]</code>, variáveis, funções{' '}
+        (<code>crossover</code>, <code>highest</code>, <code>change</code>, …),
+        aritmética, <code>and</code>/<code>or</code>. Erros inline; warmup NaN
+        não dispara.
       </p>
       <p className="muted builder-hint risk-hint">
         Risco e posição em <strong>Parâmetros</strong>: TP/SL/trailing, stop ATR,
@@ -585,7 +584,7 @@ function OperandSelect({
           ? 'constant'
           : value.type === 'indicator'
             ? `${value.ref}:${value.output ?? 'main'}`
-            : 'close' // arith operands only in if-lines; structured UI falls back
+            : 'close' // arith/call/var only in if-lines; structured UI falls back
 
   return (
     <>

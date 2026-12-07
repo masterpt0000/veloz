@@ -74,6 +74,11 @@ export type BuilderOperand =
       /** Bars back on a numeric variable. */
       offset?: number
     }
+  | {
+      type: 'call'
+      name: string
+      args: BuilderOperand[]
+    }
 
 /** Named expression reusable in entry/exit if-lines (`trend = ema > ema[1]`). */
 export interface BuilderVariable {
@@ -453,6 +458,9 @@ export function renameBuilderIndicatorRefs(
         left: renameOperand(op.left),
         right: renameOperand(op.right),
       }
+    }
+    if (op.type === 'call') {
+      return { ...op, args: op.args.map(renameOperand) }
     }
     if (op.type === 'indicator' && op.ref === from) return { ...op, ref: to }
     return op

@@ -19,6 +19,16 @@ export const RESERVED_VAR_NAMES = new Set([
   'volume',
   'true',
   'false',
+  'crossover',
+  'crossunder',
+  'highest',
+  'lowest',
+  'abs',
+  'min',
+  'max',
+  'change',
+  'rising',
+  'falling',
 ])
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
