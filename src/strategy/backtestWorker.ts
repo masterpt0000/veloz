@@ -4,6 +4,25 @@ import { buildEquityCurve, computeMetrics, signalsToTrades } from './metrics'
 import { normalizeIndicators } from './normalizeIndicators'
 import { runBuilderSpec } from './builderEngine'
 import { simulateRciDca, type RciDcaParams } from './rciDcaEngine'
+import {
+  MAX_OPTIMIZE_COMBOS,
+  applyAxisValues,
+  expandGrid,
+  rankOptimizeRows,
+  type OptimizeCancelRequest,
+  type OptimizeResultRow,
+  type OptimizeWorkerDone,
+  type OptimizeWorkerError,
+  type OptimizeWorkerProgress,
+  type OptimizeWorkerRequest,
+} from './paramOptimize'
+
+type WorkerInbound =
+  | BacktestRequest
+  | OptimizeWorkerRequest
+  | OptimizeCancelRequest
+
+let cancelOptimizeId: number | null = null
 
 function compileStrategy(code: string): (bars: Bar[]) => unknown {
   // Strip ES export so new Function can wrap user code safely in the worker.
@@ -108,8 +127,70 @@ function runBacktest(req: BacktestRequest): BacktestResponse {
   return runCodeBacktest(req)
 }
 
+function runOptimize(req: OptimizeWorkerRequest): void {
+  const maxCombos = req.maxCombos ?? MAX_OPTIMIZE_COMBOS
+  const grid = expandGrid(req.axes, maxCombos)
+  if (!grid.ok) {
+    workerScope.postMessage({
+      kind: 'optimize-done',
+      id: req.id,
+      ok: false,
+      error: grid.error,
+    } satisfies OptimizeWorkerError)
+    return
+  }
+
+  const rows: OptimizeResultRow[] = []
+  const total = grid.combos.length
+  let cancelled = false
+
+  for (let i = 0; i < total; i++) {
+    if (cancelOptimizeId === req.id) {
+      cancelled = true
+      cancelOptimizeId = null
+      break
+    }
+    const values = grid.combos[i]
+    try {
+      const spec = applyAxisValues(req.baseSpec, req.axes, values)
+      const result = runBuilderSpec(req.bars, spec, req.initialCapital)
+      rows.push({ index: i, values, metrics: result.metrics })
+    } catch {
+      // Skip invalid combo (e.g. bad period) — do not abort the whole grid.
+    }
+    if (i % 5 === 0 || i === total - 1) {
+      workerScope.postMessage({
+        kind: 'optimize-progress',
+        id: req.id,
+        done: i + 1,
+        total,
+      } satisfies OptimizeWorkerProgress)
+    }
+  }
+
+  workerScope.postMessage({
+    kind: 'optimize-done',
+    id: req.id,
+    ok: true,
+    rows: rankOptimizeRows(rows, 'totalReturnPct'),
+    cancelled,
+  } satisfies OptimizeWorkerDone)
+}
+
 const workerScope = self as unknown as DedicatedWorkerGlobalScope
 
-workerScope.onmessage = (event: MessageEvent<BacktestRequest>) => {
-  workerScope.postMessage(runBacktest(event.data))
+workerScope.onmessage = (event: MessageEvent<WorkerInbound>) => {
+  const data = event.data
+  if (data && typeof data === 'object' && 'kind' in data) {
+    if (data.kind === 'cancel') {
+      cancelOptimizeId = data.id
+      return
+    }
+    if (data.kind === 'optimize') {
+      cancelOptimizeId = null
+      runOptimize(data)
+      return
+    }
+  }
+  workerScope.postMessage(runBacktest(data as BacktestRequest))
 }

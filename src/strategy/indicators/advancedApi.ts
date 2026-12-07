@@ -71,6 +71,8 @@ export const ADVANCED_TA_HELP = `/**
  * Builder risk/position (Parâmetros): stop % / ATR, break-even, partials,
  * close after N bars, risk % equity sizing, DCA adds, session/weekday filters
  * (UTC or IANA tz). Markers: SL, ATR, BE, TP, TR, P1…, NB, DCA1…
+ * Chart UI: 「Otimizar parâmetros」 runs a grid in the worker (progress/cancel,
+ * ranked table, apply). Cap 400 combos; watch overfitting on one sample.
  * In free JS Advanced, implement sizing/exits yourself with ta.atr / signals.
  *
  * indicators[]: { id, title, values, pane: 'overlay'|'separate', color?, style?, paneId? }
