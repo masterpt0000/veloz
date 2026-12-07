@@ -10,6 +10,7 @@ import { CandleDownloadPanel } from './components/CandleDownloadPanel'
 import { ChartPane } from './components/ChartPane'
 import { IndicatorLegend } from './components/IndicatorLegend'
 import { LayoutPresetSelect } from './components/LayoutPresetSelect'
+import { CompareRunsPanel } from './components/CompareRunsPanel'
 import { OptimizePanel } from './components/OptimizePanel'
 import { ResultsPanel } from './components/ResultsPanel'
 import { RciDcaPanel } from './components/RciDcaPanel'
@@ -239,6 +240,7 @@ export default function App() {
   const [dataMs, setDataMs] = useState(0)
   const [dataPanelOpen, setDataPanelOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [compareRuns, setCompareRuns] = useState<SavedRun[] | null>(null)
   const [runHistory, setRunHistory] = useState<RunHistoryStore>(() =>
     loadRunHistory(),
   )
@@ -842,6 +844,17 @@ export default function App() {
         onOpen={openSavedRun}
         onDelete={(id) => setRunHistory((h) => deleteRun(h, id))}
         onClear={() => setRunHistory(clearRunHistory())}
+        onCompare={(runs) => {
+          setCompareRuns(runs)
+          setHistoryOpen(false)
+        }}
+      />
+
+      <CompareRunsPanel
+        open={!!compareRuns && compareRuns.length >= 2}
+        runs={compareRuns ?? []}
+        onClose={() => setCompareRuns(null)}
+        theme={theme}
       />
 
       {statusToast && (
@@ -942,6 +955,11 @@ export default function App() {
             running={running}
             initialCapital={INITIAL_CAPITAL}
             theme={theme}
+            exportMeta={{
+              strategyName: active.name,
+              symbolLabel: symbol.label,
+              timeframe,
+            }}
           />
         </div>
       </main>
