@@ -116,6 +116,7 @@ export function StrategyParamsEditor({
             </span>
             <IndicatorParamFields
               ind={ind}
+              indicators={spec.indicators}
               onChange={(next) => updateIndicatorAt(index, () => next)}
             />
           </li>

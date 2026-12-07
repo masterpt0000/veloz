@@ -1,16 +1,27 @@
 /**
- * Shared numeric param controls for a builder indicator (period, mult, ATR, …).
+ * Shared numeric param controls for a builder indicator (period, mult, ATR, …)
+ * plus optional source (close / hl2 / another indicator).
  */
 
 import {
   INDICATOR_META,
   defaultBuilderIndicator,
   type BuilderIndicator,
+  type BuilderIndicatorSource,
+  type BuilderOutputKey,
+  type BuilderPriceSource,
 } from '../strategy/builderSpec'
+import {
+  PRICE_SOURCES,
+  PRICE_SOURCE_LABELS,
+  kindSupportsSource,
+} from '../strategy/indicatorSources'
 
 interface IndicatorParamFieldsProps {
   ind: BuilderIndicator
   onChange: (next: BuilderIndicator) => void
+  /** Other indicators available as sources (exclude self). */
+  indicators?: BuilderIndicator[]
 }
 
 const PARAM_LABELS: Record<string, string> = {
@@ -29,16 +40,33 @@ const PARAM_STEPS: Record<string, number> = {
   factor: 0.01,
 }
 
+function sourceSelectValue(source: BuilderIndicatorSource | undefined): string {
+  if (!source || source === 'close') return 'close'
+  if (typeof source === 'string') return source
+  return `ind:${source.ref}:${source.output ?? 'main'}`
+}
+
+function parseSourceSelect(v: string): BuilderIndicatorSource | undefined {
+  if (!v || v === 'close') return undefined
+  if ((PRICE_SOURCES as string[]).includes(v)) return v as BuilderPriceSource
+  if (v.startsWith('ind:')) {
+    const rest = v.slice(4)
+    const colon = rest.indexOf(':')
+    const ref = colon >= 0 ? rest.slice(0, colon) : rest
+    const output = (colon >= 0 ? rest.slice(colon + 1) : 'main') as BuilderOutputKey
+    return { type: 'indicator', ref, output }
+  }
+  return undefined
+}
+
 export function IndicatorParamFields({
   ind,
   onChange,
+  indicators = [],
 }: IndicatorParamFieldsProps) {
   const meta = INDICATOR_META[ind.kind]
   const params = meta.params
-
-  if (!params.length) {
-    return <span className="muted params-none">—</span>
-  }
+  const showSource = kindSupportsSource(ind.kind)
 
   // Ichimoku-friendly labels
   const labelFor = (key: string): string => {
@@ -62,27 +90,62 @@ export function IndicatorParamFields({
 
   return (
     <>
-      {params.map((key) => (
-        <label key={key} className="simple-field narrow">
-          <span>{labelFor(key)}</span>
-          <input
-            type="number"
-            step={PARAM_STEPS[key] ?? 1}
-            min={0}
-            value={ind[key]}
+      {showSource && (
+        <label className="simple-field narrow">
+          <span>Fonte</span>
+          <select
+            value={sourceSelectValue(ind.source)}
             onChange={(e) => {
-              const v = Number(e.target.value) || 0
-              const next = { ...ind, [key]: v }
-              // Refresh auto-label when period-like fields change (unless custom?)
-              const refreshed = defaultBuilderIndicator(ind.kind, {
-                ...next,
-                label: undefined,
-              })
-              onChange({ ...next, label: refreshed.label })
+              const source = parseSourceSelect(e.target.value)
+              const next = { ...ind, source }
+              if (!source) delete next.source
+              onChange(next)
             }}
-          />
+          >
+            {PRICE_SOURCES.map((s) => (
+              <option key={s} value={s}>
+                {PRICE_SOURCE_LABELS[s]}
+              </option>
+            ))}
+            {indicators
+              .filter((other) => other.id !== ind.id)
+              .flatMap((other) =>
+                INDICATOR_META[other.kind].outputs.map((o) => (
+                  <option
+                    key={`${other.id}:${o.key}`}
+                    value={`ind:${other.id}:${o.key}`}
+                  >
+                    {other.id}.{o.label}
+                  </option>
+                )),
+              )}
+          </select>
         </label>
-      ))}
+      )}
+      {params.length === 0 && !showSource ? (
+        <span className="muted params-none">—</span>
+      ) : (
+        params.map((key) => (
+          <label key={key} className="simple-field narrow">
+            <span>{labelFor(key)}</span>
+            <input
+              type="number"
+              step={PARAM_STEPS[key] ?? 1}
+              min={0}
+              value={ind[key]}
+              onChange={(e) => {
+                const v = Number(e.target.value) || 0
+                const next = { ...ind, [key]: v }
+                const refreshed = defaultBuilderIndicator(ind.kind, {
+                  ...next,
+                  label: undefined,
+                })
+                onChange({ ...next, label: refreshed.label })
+              }}
+            />
+          </label>
+        ))
+      )}
     </>
   )
 }

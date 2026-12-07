@@ -26,6 +26,7 @@ import {
   type SeriesPack,
 } from './indicators/compute'
 import { orderVariables } from './builderVariables'
+import { orderIndicators } from './indicatorSources'
 import { atr as computeAtr } from './indicators/math'
 import {
   compileVariables,
@@ -59,9 +60,13 @@ type VarEnv = {
 }
 
 function buildSeries(bars: Bar[], indicators: BuilderIndicator[]): SeriesMap {
+  const ordered = orderIndicators(indicators)
+  if (!ordered.ok) throw new Error(ordered.error)
+  const byId = new Map(indicators.map((i) => [i.id, i]))
   const map: SeriesMap = {}
-  for (const ind of indicators) {
-    map[ind.id] = computeIndicatorPack(bars, ind)
+  for (const id of ordered.order) {
+    const ind = byId.get(id)!
+    map[id] = computeIndicatorPack(bars, ind, map)
   }
   return map
 }

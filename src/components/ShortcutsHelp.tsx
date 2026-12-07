@@ -91,15 +91,11 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             Lookbacks: <code>id[1]</code> / <code>id.field[1]</code> /{' '}
             <code>close[1]</code>; bare <code>id</code> = <code>id.main</code>.
             Variáveis: <code>trend = ema &gt; ema[1]</code>. Funções:{' '}
-            <code>crossover</code>/<code>crossunder</code>,{' '}
-            <code>highest</code>/<code>lowest</code>, <code>abs</code>/
-            <code>min</code>/<code>max</code>, <code>change</code>,{' '}
-            <code>rising</code>/<code>falling</code>. Aritmética:{' '}
-            <code>ema - ema[1] &gt; 0</code>. Em Avançado: JS{' '}
-            <code>const</code>/<code>let</code> e <code>ta.</code> helpers.
-            Builder (Parâmetros): saídas ricas, risco %, DCA, sessão — marcadores
-            SL/ATR/BE/P1/NB/DCA. Use <strong>Otimizar parâmetros</strong> no
-            gráfico para grelhas (máx. 400 combos; cuidado com overfitting).
+            <code>crossover</code>/<code>highest</code>/<code>change</code>….
+            Fonte do indicador: close/hlc3/volume ou outro id (ex. EMA de RSI).
+            Em Avançado: JS <code>const</code>/<code>let</code> e{' '}
+            <code>ta.</code>. Builder: saídas ricas, risco %, DCA, sessão,
+            otimizar parâmetros (máx. 400 combos).
           </p>
         </div>
       </div>
