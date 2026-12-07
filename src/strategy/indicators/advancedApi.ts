@@ -59,6 +59,13 @@ export const ADVANCED_TA_HELP = `/**
  *   ta.roc / momentum / aroon / cmf / zscore / linregSlope
  *   ta.rci(closes, period)  // Rank Correlation Index (−100…100)
  *
+ * Lookbacks (previous bars): series are plain arrays — use \`ema[i - 1]\`,
+ * \`ema[i - 2]\`, \`closes[i - 1]\`, etc. Guard warmup: skip when \`i < period\`
+ * or when \`ema[i] == null\` / \`!Number.isFinite(ema[i])\`.
+ *
+ * Builder if-lines (not Advanced JS) also support bare ids + [n]:
+ *   ema > ema[1] | ema - ema[1] > 0 | close > close[1] | id.field[1]
+ *
  * indicators[]: { id, title, values, pane: 'overlay'|'separate', color?, style?, paneId? }
  */
 `

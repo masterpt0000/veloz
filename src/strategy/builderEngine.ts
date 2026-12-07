@@ -57,12 +57,36 @@ function resolveOp(
   barsArr: BarArrays,
   series: SeriesMap,
 ): number | null {
-  const off = op.type === 'constant' ? 0 : Math.max(0, op.offset ?? 0)
+  if (op.type === 'arith') {
+    const left = resolveOp(op.left, i, barsArr, series)
+    const right = resolveOp(op.right, i, barsArr, series)
+    if (left == null || right == null) return null
+    let v: number
+    switch (op.op) {
+      case 'add':
+        v = left + right
+        break
+      case 'sub':
+        v = left - right
+        break
+      case 'mul':
+        v = left * right
+        break
+      case 'div':
+        if (right === 0) return null
+        v = left / right
+        break
+      default:
+        return null
+    }
+    return Number.isFinite(v) ? v : null
+  }
+  if (op.type === 'constant') return op.value
+  const off = Math.max(0, op.offset ?? 0)
   const idx = i - off
   if (idx < 0) return null
   if (op.type === 'close') return barsArr.close[idx]
   if (op.type === 'bar') return barsArr[op.field][idx]
-  if (op.type === 'constant') return op.value
   const pack = series[op.ref]
   if (!pack) return null
   const key = op.output ?? 'main'

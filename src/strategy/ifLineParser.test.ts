@@ -210,6 +210,153 @@ describe('Tiago rsi teste regression (entry + OR exit)', () => {
   })
 })
 
+describe('bare id lookbacks + arithmetic (Tiago ema > ema[1])', () => {
+  const ema = defaultBuilderIndicator('ema', { id: 'ema', period: 12 })
+  const rsi = defaultBuilderIndicator('rsi', { id: 'rsi', period: 14 })
+  const sma = defaultBuilderIndicator('sma', { id: 'sma', period: 20 })
+
+  it('parses ema > ema[1] (bare id + lookback → main)', () => {
+    expect(parseIfLine('ema > ema[1]', [ema])).toEqual({
+      kind: 'atom',
+      cond: {
+        left: { type: 'indicator', ref: 'ema', output: 'main' },
+        right: { type: 'indicator', ref: 'ema', output: 'main', offset: 1 },
+        op: 'gt',
+      },
+    })
+  })
+
+  it('parses ema[1] < ema[2] and close[1]', () => {
+    expect(parseIfLine('ema[1] < ema[2]', [ema])).toMatchObject({
+      kind: 'atom',
+      cond: {
+        left: { type: 'indicator', ref: 'ema', output: 'main', offset: 1 },
+        right: { type: 'indicator', ref: 'ema', output: 'main', offset: 2 },
+        op: 'lt',
+      },
+    })
+    expect(parseIfLine('close > close[1]', [ema])).toMatchObject({
+      kind: 'atom',
+      cond: {
+        left: { type: 'close' },
+        right: { type: 'close', offset: 1 },
+      },
+    })
+  })
+
+  it('parses arithmetic ema - ema[1] > 0 and (close / close[1]) > 1', () => {
+    expect(parseIfLine('ema - ema[1] > 0', [ema])).toEqual({
+      kind: 'atom',
+      cond: {
+        left: {
+          type: 'arith',
+          op: 'sub',
+          left: { type: 'indicator', ref: 'ema', output: 'main' },
+          right: { type: 'indicator', ref: 'ema', output: 'main', offset: 1 },
+        },
+        right: { type: 'constant', value: 0 },
+        op: 'gt',
+      },
+    })
+    expect(parseIfLine('(close / close[1]) > 1', [ema])).toMatchObject({
+      kind: 'atom',
+      cond: {
+        left: {
+          type: 'arith',
+          op: 'div',
+          left: { type: 'close' },
+          right: { type: 'close', offset: 1 },
+        },
+        right: { type: 'constant', value: 1 },
+        op: 'gt',
+      },
+    })
+  })
+
+  it('nests lookbacks with and/or parentheses', () => {
+    const tree = parseIfLine(
+      '(ema > ema[1] and rsi > 50) or close > close[1]',
+      [ema, rsi],
+    )
+    expect(tree).toMatchObject({
+      kind: 'group',
+      join: 'or',
+      parts: [
+        {
+          kind: 'group',
+          join: 'and',
+          parts: [
+            {
+              kind: 'atom',
+              cond: {
+                left: { type: 'indicator', ref: 'ema', output: 'main' },
+                right: {
+                  type: 'indicator',
+                  ref: 'ema',
+                  output: 'main',
+                  offset: 1,
+                },
+              },
+            },
+            {
+              kind: 'atom',
+              cond: {
+                left: { type: 'indicator', ref: 'rsi', output: 'main' },
+                right: { type: 'constant', value: 50 },
+              },
+            },
+          ],
+        },
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'close' },
+            right: { type: 'close', offset: 1 },
+          },
+        },
+      ],
+    })
+  })
+
+  it('evaluates entry/exit lookbacks with warmup NaN → no early signals', () => {
+    const bars = makeFixtureBars(120)
+    const result = runBuilderSpec(
+      bars,
+      {
+        version: 1,
+        name: 'ema lookback',
+        indicators: [ema, sma],
+        rules: {
+          long: null,
+          short: null,
+          exitLong: null,
+          exitShort: null,
+          longIf: 'ema > ema[1] and sma > sma[1]',
+          shortIf: null,
+          exitLongIf: 'ema - ema[1] < 0 or ema[1] < ema[2]',
+          exitShortIf: null,
+        },
+        risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+      },
+      10_000,
+    )
+    expect(result.barCount).toBe(120)
+    expect(result.signals.length).toBeGreaterThan(0)
+    // Warmup: first signal must be after EMA period (no NaN false-positives)
+    const first = result.signals[0]
+    const firstIdx = bars.findIndex((b) => b.time === first.time)
+    expect(firstIdx).toBeGreaterThanOrEqual(12)
+  })
+
+  it('keeps unknown field errors clear with lookbacks present', () => {
+    const r = parseIfLineDetailed('ema.nope[1] > 0', [ema])
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.error).toMatch(/nope|Campo desconhecido|Válidos/)
+    }
+  })
+})
+
 describe('Aroon multi-output + lookbacks (Tiago SMA+RSI amostra)', () => {
   const aroonInd = defaultBuilderIndicator('aroon', {
     id: 'ema1',

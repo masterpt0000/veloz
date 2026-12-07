@@ -213,6 +213,13 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         allowEmpty
       />
 
+      <p className="muted builder-hint">
+        If-lines: <code>ema &gt; ema[1]</code>, <code>close[1]</code>,{' '}
+        <code>id.campo[2]</code>, aritmética <code>ema - ema[1] &gt; 0</code>,{' '}
+        <code>and</code>/<code>or</code> e parênteses. Bare <code>id</code> ={' '}
+        <code>id.main</code>. Campos inválidos mostram erro inline (não avaliam
+        falso em silêncio). Warmup: barras sem valor (NaN) não disparam.
+      </p>
       <p className="muted builder-hint risk-hint">
         Risco (TP/SL/trailing) edita-se em <strong>Parâmetros</strong> acima. 0 =
         desligado. Preferência: regras de saída estruturadas; TP/SL são intrabar
@@ -463,7 +470,9 @@ function OperandSelect({
           : `bar:${value.field}`
         : value.type === 'constant'
           ? 'constant'
-          : `${value.ref}:${value.output ?? 'main'}`
+          : value.type === 'indicator'
+            ? `${value.ref}:${value.output ?? 'main'}`
+            : 'close' // arith operands only in if-lines; structured UI falls back
 
   return (
     <>
