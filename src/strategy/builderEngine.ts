@@ -24,7 +24,11 @@ import {
   packToChartIndicators,
   type SeriesPack,
 } from './indicators/compute'
-import { parseIfLine, type IfLineNode } from './ifLineParser'
+import {
+  parseIfLine,
+  parseIfLineDetailed,
+  type IfLineNode,
+} from './ifLineParser'
 
 type SeriesMap = Record<string, SeriesPack>
 
@@ -53,15 +57,18 @@ function resolveOp(
   barsArr: BarArrays,
   series: SeriesMap,
 ): number | null {
-  if (op.type === 'close') return barsArr.close[i]
-  if (op.type === 'bar') return barsArr[op.field][i]
+  const off = op.type === 'constant' ? 0 : Math.max(0, op.offset ?? 0)
+  const idx = i - off
+  if (idx < 0) return null
+  if (op.type === 'close') return barsArr.close[idx]
+  if (op.type === 'bar') return barsArr[op.field][idx]
   if (op.type === 'constant') return op.value
   const pack = series[op.ref]
   if (!pack) return null
   const key = op.output ?? 'main'
   const arr = pack[key] ?? pack.main
   if (!arr) return null
-  const v = arr[i]
+  const v = arr[idx]
   return v == null || !Number.isFinite(v) ? null : v
 }
 
@@ -192,9 +199,14 @@ function resolveRule(
   ifLine: string | null,
   fallback: BuilderExpr | null,
   indicators: BuilderIndicator[],
+  which: string,
 ): EvalRule | null {
   if (ifLine?.trim()) {
-    return parseIfLine(ifLine, indicators) ?? fallback
+    const parsed = parseIfLineDetailed(ifLine, indicators)
+    if (!parsed.ok) {
+      throw new Error(`${which}: ${parsed.error}`)
+    }
+    return parsed.tree
   }
   return fallback
 }
@@ -219,17 +231,29 @@ export function runBuilderSpec(
   const lows = barsArr.low
   const series = buildSeries(bars, spec.indicators)
 
-  const longE = resolveRule(spec.rules.longIf, spec.rules.long, spec.indicators)
-  const shortE = resolveRule(spec.rules.shortIf, spec.rules.short, spec.indicators)
+  const longE = resolveRule(
+    spec.rules.longIf,
+    spec.rules.long,
+    spec.indicators,
+    'Entrada long',
+  )
+  const shortE = resolveRule(
+    spec.rules.shortIf,
+    spec.rules.short,
+    spec.indicators,
+    'Entrada short',
+  )
   const exitLE = resolveRule(
     spec.rules.exitLongIf,
     spec.rules.exitLong,
     spec.indicators,
+    'Saída long',
   )
   const exitSE = resolveRule(
     spec.rules.exitShortIf,
     spec.rules.exitShort,
     spec.indicators,
+    'Saída short',
   )
 
   const tpR = spec.risk.takeProfitPct / 100

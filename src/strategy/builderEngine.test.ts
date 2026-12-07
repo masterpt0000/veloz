@@ -7,7 +7,7 @@ import {
   templateSupertrendStoch,
 } from './strategyTemplates'
 import { runBuilderSpec } from './builderEngine'
-import { defaultBuilderSpec } from './builderSpec'
+import { defaultBuilderIndicator, defaultBuilderSpec } from './builderSpec'
 
 describe('runBuilderSpec (regression)', () => {
   const bars = makeFixtureBars(400)
@@ -64,5 +64,62 @@ describe('runBuilderSpec (regression)', () => {
     const st = runBuilderSpec(bars, templateSupertrendStoch(), 10_000)
     expect(st.indicators.length).toBeGreaterThan(0)
     expect(st.barCount).toBe(400)
+  })
+
+  it('Aroon period-250 strategy (exact Tiago if-line) runs with chart markers path', () => {
+    const longBars = makeFixtureBars(800)
+    const ema1 = defaultBuilderIndicator('aroon', { id: 'ema1', period: 250 })
+    const result = runBuilderSpec(
+      longBars,
+      {
+        version: 1,
+        name: 'SMA + RSI (amostra)',
+        indicators: [ema1],
+        rules: {
+          long: null,
+          short: null,
+          exitLong: null,
+          exitShort: null,
+          longIf:
+            'ema1.aroonUp > ema1.aroonDown and ema1.main > 70 and ema1.aroonUp > ema1.aroonUp[1]',
+          shortIf: null,
+          exitLongIf: 'ema1.main < 0',
+          exitShortIf: null,
+        },
+        risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+      },
+      10_000,
+    )
+    expect(result.barCount).toBe(800)
+    expect(result.indicators.some((i) => /Aroon Up/i.test(i.title))).toBe(true)
+    expect(result.indicators.some((i) => /Aroon Down/i.test(i.title))).toBe(true)
+    expect(result.indicators.some((i) => /Osc/i.test(i.title))).toBe(true)
+    expect(Array.isArray(result.signals)).toBe(true)
+  })
+
+  it('throws clear error on invalid Aroon field (does not silently false)', () => {
+    const ema1 = defaultBuilderIndicator('aroon', { id: 'ema1', period: 25 })
+    expect(() =>
+      runBuilderSpec(
+        bars,
+        {
+          version: 1,
+          name: 'bad field',
+          indicators: [ema1],
+          rules: {
+            long: null,
+            short: null,
+            exitLong: null,
+            exitShort: null,
+            longIf: 'ema1.notAField > 0',
+            shortIf: null,
+            exitLongIf: null,
+            exitShortIf: null,
+          },
+          risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+        },
+        10_000,
+      ),
+    ).toThrow(/Campo desconhecido|notAField|Válidos/)
   })
 })

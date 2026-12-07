@@ -96,7 +96,7 @@ import {
   saveTheme,
   type ThemeMode,
 } from './lib/theme'
-import type { BacktestResult, Timeframe } from './types'
+import type { BacktestResult, CrosshairSnapshot, Timeframe } from './types'
 import './App.css'
 
 const INITIAL_CAPITAL = 10_000
@@ -215,6 +215,7 @@ export default function App() {
   const [indicatorVisibility, setIndicatorVisibility] = useState<
     Record<string, boolean>
   >({})
+  const [crosshair, setCrosshair] = useState<CrosshairSnapshot | null>(null)
   const runningRef = useRef(false)
   const runGenRef = useRef(0)
 
@@ -910,6 +911,7 @@ export default function App() {
             indicators={deferredIndicators}
             visibility={indicatorVisibility}
             onToggle={toggleIndicator}
+            crosshair={crosshair}
           />
           <ChartPane
             bars={deferredBars}
@@ -920,6 +922,7 @@ export default function App() {
             mainStretch={layoutPreset.mainStretch}
             separateStretch={layoutPreset.separateStretch}
             theme={theme}
+            onCrosshair={setCrosshair}
           />
         </section>
 

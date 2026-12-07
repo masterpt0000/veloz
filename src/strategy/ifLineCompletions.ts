@@ -115,8 +115,11 @@ export const FIELD_CATALOG: Record<BuilderIndicatorKind, FieldSuggestion[]> = {
   mom: [{ insert: 'main', outputKey: 'main', description: 'Momentum' }],
   aroon: [
     { insert: 'aroonUp', outputKey: 'aroonUp', description: 'Aroon Up' },
+    { insert: 'up', outputKey: 'aroonUp', description: 'Aroon Up (alias)' },
     { insert: 'aroonDown', outputKey: 'aroonDown', description: 'Aroon Down' },
-    { insert: 'main', outputKey: 'main', description: 'Oscilador (Up − Down)' },
+    { insert: 'down', outputKey: 'aroonDown', description: 'Aroon Down (alias)' },
+    { insert: 'osc', outputKey: 'main', description: 'Oscilador (Up − Down)' },
+    { insert: 'main', outputKey: 'main', description: 'Oscilador (alias de osc)' },
   ],
   cmf: [{ insert: 'main', outputKey: 'main', description: 'Chaikin Money Flow' }],
   zscore: [{ insert: 'main', outputKey: 'main', description: 'Z-score' }],
@@ -124,23 +127,44 @@ export const FIELD_CATALOG: Record<BuilderIndicatorKind, FieldSuggestion[]> = {
   rci: [{ insert: 'main', outputKey: 'main', description: 'RCI (−100…100)' }],
 }
 
-/** Resolve a typed field token (canonical or alias) to an engine output key. */
+/** Valid insert names for a kind (for error messages / autocomplete). */
+export function validFieldNames(kind: BuilderIndicatorKind): string[] {
+  const names = new Set<string>()
+  for (const f of FIELD_CATALOG[kind]) names.add(f.insert)
+  for (const o of INDICATOR_META[kind].outputs) names.add(o.key)
+  return [...names]
+}
+
+/**
+ * Resolve a typed field token (canonical or alias) to an engine output key.
+ * Empty/undefined → main. Unknown field → null (caller must error, not silent main).
+ */
 export function resolveFieldAlias(
   kind: BuilderIndicatorKind | undefined,
   raw: string | undefined,
-): BuilderOutputKey {
-  if (!raw) return 'main'
+): BuilderOutputKey | null {
+  if (raw == null || raw === '') return 'main'
+  // case-insensitive match on catalog inserts
   const catalog = kind ? FIELD_CATALOG[kind] : null
   if (catalog) {
-    const hit = catalog.find((f) => f.insert === raw)
+    const lower = raw.toLowerCase()
+    const hit = catalog.find((f) => f.insert.toLowerCase() === lower)
     if (hit) return hit.outputKey
   }
-  // Fallback: accept any BuilderOutputKey literally
-  const metaOuts = kind
-    ? INDICATOR_META[kind].outputs.map((o) => o.key)
-    : []
-  if ((metaOuts as string[]).includes(raw)) return raw as BuilderOutputKey
-  return 'main'
+  if (kind) {
+    const metaOuts = INDICATOR_META[kind].outputs.map((o) => o.key)
+    const exact = metaOuts.find((k) => k.toLowerCase() === raw.toLowerCase())
+    if (exact) return exact
+  }
+  return null
+}
+
+/** @deprecated Prefer resolveFieldAlias; kept for callers that want main fallback. */
+export function resolveFieldAliasLoose(
+  kind: BuilderIndicatorKind | undefined,
+  raw: string | undefined,
+): BuilderOutputKey {
+  return resolveFieldAlias(kind, raw) ?? 'main'
 }
 
 export function fieldsForKind(kind: BuilderIndicatorKind): FieldSuggestion[] {

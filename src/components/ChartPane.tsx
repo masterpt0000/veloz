@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CandlestickSeries,
   ColorType,
@@ -11,12 +11,19 @@ import {
   type IPaneApi,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
+  type MouseEventParams,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
+import { formatNumber, formatPrice } from '../lib/format'
 import { chartColors, type ThemeMode } from '../lib/theme'
-import type { Bar, NormalizedIndicator, Signal } from '../types'
+import type {
+  Bar,
+  CrosshairSnapshot,
+  NormalizedIndicator,
+  Signal,
+} from '../types'
 
 interface ChartPaneProps {
   bars: Bar[]
@@ -31,6 +38,8 @@ interface ChartPaneProps {
   separateStretch?: number
   /** Match chart chrome to app light/dark theme. */
   theme?: ThemeMode
+  /** Live values under the crosshair (legend sync). */
+  onCrosshair?: (snap: CrosshairSnapshot | null) => void
 }
 
 type AnySeries = ISeriesApi<'Line'> | ISeriesApi<'Histogram'>
@@ -68,6 +77,40 @@ function targetPaneId(ind: NormalizedIndicator): string {
   return raw || ind.id || 'separate'
 }
 
+function buildIndValueMaps(
+  indicators: NormalizedIndicator[],
+): Map<string, Map<number, number | null>> {
+  const out = new Map<string, Map<number, number | null>>()
+  for (const ind of indicators) {
+    const m = new Map<number, number | null>()
+    for (const p of ind.data) {
+      m.set(p.time, 'value' in p ? p.value : null)
+    }
+    out.set(ind.id, m)
+  }
+  return out
+}
+
+function snapshotAt(
+  bar: Bar,
+  indMaps: Map<string, Map<number, number | null>>,
+  indicators: NormalizedIndicator[],
+): CrosshairSnapshot {
+  const indicatorsVals: Record<string, number | null> = {}
+  for (const ind of indicators) {
+    indicatorsVals[ind.id] = indMaps.get(ind.id)?.get(bar.time) ?? null
+  }
+  return {
+    time: bar.time,
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+    volume: bar.volume,
+    indicators: indicatorsVals,
+  }
+}
+
 export function ChartPane({
   bars,
   signals,
@@ -77,6 +120,7 @@ export function ChartPane({
   mainStretch = 3,
   separateStretch = 1,
   theme = 'light',
+  onCrosshair,
 }: ChartPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -87,8 +131,27 @@ export function ChartPane({
   const panesRef = useRef<Map<string, IPaneApi<Time>>>(new Map())
   const stretchRef = useRef({ main: mainStretch, separate: separateStretch })
   const themeRef = useRef(theme)
+  const barsRef = useRef(bars)
+  const barsByTimeRef = useRef(new Map<number, Bar>())
+  const indicatorsRef = useRef(indicators)
+  const indMapsRef = useRef(buildIndValueMaps(indicators))
+  const onCrosshairRef = useRef(onCrosshair)
+  const [overlay, setOverlay] = useState<CrosshairSnapshot | null>(null)
   stretchRef.current = { main: mainStretch, separate: separateStretch }
   themeRef.current = theme
+  barsRef.current = bars
+  indicatorsRef.current = indicators
+  onCrosshairRef.current = onCrosshair
+
+  useEffect(() => {
+    const m = new Map<number, Bar>()
+    for (const b of bars) m.set(b.time, b)
+    barsByTimeRef.current = m
+  }, [bars])
+
+  useEffect(() => {
+    indMapsRef.current = buildIndValueMaps(indicators)
+  }, [indicators])
 
   useEffect(() => {
     const el = containerRef.current
@@ -404,12 +467,123 @@ export function ChartPane({
     }
   }, [indicators, visibility, mainStretch, separateStretch])
 
+  // Crosshair → legend + overlay (rAF-throttled; last bar when pointer leaves)
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart) return
+
+    let raf = 0
+    const emit = (snap: CrosshairSnapshot | null) => {
+      setOverlay(snap)
+      onCrosshairRef.current?.(snap)
+    }
+
+    const fallbackLast = () => {
+      const list = barsRef.current
+      if (!list.length) {
+        emit(null)
+        return
+      }
+      emit(
+        snapshotAt(
+          list[list.length - 1],
+          indMapsRef.current,
+          indicatorsRef.current,
+        ),
+      )
+    }
+
+    // Seed with last bar so legend shows values before first hover
+    fallbackLast()
+
+    const handler = (param: MouseEventParams<Time>) => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const t = param.time
+        if (t == null || (param.point && (param.point.x < 0 || param.point.y < 0))) {
+          fallbackLast()
+          return
+        }
+        const time = t as number
+        const bar = barsByTimeRef.current.get(time)
+        if (!bar) {
+          fallbackLast()
+          return
+        }
+        emit(snapshotAt(bar, indMapsRef.current, indicatorsRef.current))
+      })
+    }
+
+    chart.subscribeCrosshairMove(handler)
+    return () => {
+      cancelAnimationFrame(raf)
+      chart.unsubscribeCrosshairMove(handler)
+    }
+  }, [bars, indicators])
+
   return (
-    <div
-      className="chart-pane"
-      ref={containerRef}
-      role="img"
-      aria-label="Gráfico de velas e indicadores"
-    />
+    <div className="chart-pane-wrap">
+      <div
+        className="chart-pane"
+        ref={containerRef}
+        role="img"
+        aria-label="Gráfico de velas e indicadores"
+      />
+      {overlay && (
+        <div className="chart-crosshair-hud" aria-live="polite">
+          <div className="chart-crosshair-hud-ohlc">
+            <span>
+              O <strong>{formatPrice(overlay.open)}</strong>
+            </span>
+            <span>
+              H <strong>{formatPrice(overlay.high)}</strong>
+            </span>
+            <span>
+              L <strong>{formatPrice(overlay.low)}</strong>
+            </span>
+            <span>
+              C <strong>{formatPrice(overlay.close)}</strong>
+            </span>
+            <span>
+              V <strong>{formatNumber(overlay.volume, 0)}</strong>
+            </span>
+          </div>
+          {indicators.some(
+            (ind) =>
+              (visibility[ind.id] !== undefined
+                ? visibility[ind.id]
+                : ind.visible) && overlay.indicators[ind.id] != null,
+          ) ? (
+            <div className="chart-crosshair-hud-inds">
+              {indicators.map((ind) => {
+                const on =
+                  visibility[ind.id] !== undefined
+                    ? visibility[ind.id]
+                    : ind.visible
+                if (!on) return null
+                const v = overlay.indicators[ind.id]
+                if (v == null || !Number.isFinite(v)) return null
+                const abs = Math.abs(v)
+                const text =
+                  abs >= 1000
+                    ? formatNumber(v, 1)
+                    : abs >= 1
+                      ? formatNumber(v, 2)
+                      : formatNumber(v, 4)
+                return (
+                  <span
+                    key={ind.id}
+                    className="chart-crosshair-hud-ind"
+                    style={{ ['--hud-ind-color' as string]: ind.color }}
+                  >
+                    {ind.title} <em>{text}</em>
+                  </span>
+                )
+              })}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
   )
 }

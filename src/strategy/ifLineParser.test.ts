@@ -6,7 +6,7 @@ import {
   runBuilderSpec,
 } from './builderEngine'
 import { defaultBuilderIndicator, type VelozBuilderSpec } from './builderSpec'
-import { parseIfLine } from './ifLineParser'
+import { parseIfLine, parseIfLineDetailed } from './ifLineParser'
 
 const inds = [
   defaultBuilderIndicator('rsi', { id: 'rsi1', period: 10 }),
@@ -207,5 +207,190 @@ describe('Tiago rsi teste regression (entry + OR exit)', () => {
         },
       ],
     })
+  })
+})
+
+describe('Aroon multi-output + lookbacks (Tiago SMA+RSI amostra)', () => {
+  const aroonInd = defaultBuilderIndicator('aroon', {
+    id: 'ema1',
+    period: 250,
+  })
+  const AROON_ENTRY =
+    'ema1.aroonUp > ema1.aroonDown and ema1.main > 70 and ema1.aroonUp > ema1.aroonUp[1]'
+
+  it('parses exact Aroon if-line with fields, main alias and [1] lookback', () => {
+    const tree = parseIfLine(AROON_ENTRY, [aroonInd])
+    expect(tree).toEqual({
+      kind: 'group',
+      join: 'and',
+      parts: [
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'indicator', ref: 'ema1', output: 'aroonUp' },
+            right: { type: 'indicator', ref: 'ema1', output: 'aroonDown' },
+            op: 'gt',
+          },
+        },
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'indicator', ref: 'ema1', output: 'main' },
+            right: { type: 'constant', value: 70 },
+            op: 'gt',
+          },
+        },
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'indicator', ref: 'ema1', output: 'aroonUp' },
+            right: {
+              type: 'indicator',
+              ref: 'ema1',
+              output: 'aroonUp',
+              offset: 1,
+            },
+            op: 'gt',
+          },
+        },
+      ],
+    })
+  })
+
+  it('accepts bare id and up/down/osc aliases', () => {
+    const bare = parseIfLine('ema1 > 0', [aroonInd])
+    expect(bare).toMatchObject({
+      kind: 'atom',
+      cond: {
+        left: { type: 'indicator', ref: 'ema1', output: 'main' },
+        right: { type: 'constant', value: 0 },
+        op: 'gt',
+      },
+    })
+    const aliases = parseIfLine(
+      'ema1.up > ema1.down and ema1.osc > 50',
+      [aroonInd],
+    )
+    expect(aliases).toMatchObject({
+      kind: 'group',
+      join: 'and',
+      parts: [
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'indicator', ref: 'ema1', output: 'aroonUp' },
+            right: { type: 'indicator', ref: 'ema1', output: 'aroonDown' },
+          },
+        },
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'indicator', ref: 'ema1', output: 'main' },
+            right: { type: 'constant', value: 50 },
+          },
+        },
+      ],
+    })
+  })
+
+  it('parses close[1] and field[2] lookbacks', () => {
+    const tree = parseIfLine(
+      'close > close[1] and ema1.aroonUp > ema1.aroonUp[2]',
+      [aroonInd],
+    )
+    expect(tree).toMatchObject({
+      kind: 'group',
+      join: 'and',
+      parts: [
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'close' },
+            right: { type: 'close', offset: 1 },
+          },
+        },
+        {
+          kind: 'atom',
+          cond: {
+            left: { type: 'indicator', ref: 'ema1', output: 'aroonUp' },
+            right: {
+              type: 'indicator',
+              ref: 'ema1',
+              output: 'aroonUp',
+              offset: 2,
+            },
+          },
+        },
+      ],
+    })
+  })
+
+  it('rejects unknown fields with inline list of valid names (no silent false)', () => {
+    expect(parseIfLine('ema1.foo > 0', [aroonInd])).toBeNull()
+    const r = parseIfLineDetailed('ema1.badField > 10', [aroonInd])
+    expect(r.ok).toBe(false)
+    if (!r.ok) {
+      expect(r.error).toMatch(/badField/)
+      expect(r.error).toMatch(/aroonUp/)
+      expect(r.error).toMatch(/aroonDown/)
+      expect(r.error).toMatch(/main|osc/)
+    }
+    // Engine must throw — not evaluate the rule as false
+    expect(() =>
+      runBuilderSpec(
+        makeFixtureBars(300),
+        {
+          version: 1,
+          name: 'bad',
+          indicators: [aroonInd],
+          rules: {
+            long: null,
+            short: null,
+            exitLong: null,
+            exitShort: null,
+            longIf: 'ema1.foo > 0',
+            shortIf: null,
+            exitLongIf: null,
+            exitShortIf: null,
+          },
+          risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+        },
+        10_000,
+      ),
+    ).toThrow(/Campo desconhecido|foo|Válidos/)
+  })
+
+  it('runs backtest with period 250 (warmup) and emits Aroon chart series + markers path', () => {
+    const bars = makeFixtureBars(800)
+    const spec: VelozBuilderSpec = {
+      version: 1,
+      name: 'SMA + RSI (amostra)',
+      indicators: [aroonInd],
+      rules: {
+        long: null,
+        short: null,
+        exitLong: null,
+        exitShort: null,
+        longIf: AROON_ENTRY,
+        shortIf: null,
+        exitLongIf: 'ema1.aroonUp < ema1.aroonDown or ema1.main < 0',
+        exitShortIf: null,
+      },
+      risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+    }
+    const result = runBuilderSpec(bars, spec, 10_000)
+    expect(result.barCount).toBe(800)
+    expect(result.indicators.length).toBeGreaterThanOrEqual(3)
+    const titles = result.indicators.map((i) => i.title)
+    expect(titles.some((t) => /Aroon Up/i.test(t))).toBe(true)
+    expect(titles.some((t) => /Aroon Down/i.test(t))).toBe(true)
+    expect(titles.some((t) => /^Osc$/i.test(t) || /Osc/i.test(t))).toBe(true)
+    // After warmup, series should have finite values
+    const up = result.indicators.find((i) => /Aroon Up/i.test(i.title))!
+    const finite = up.data.filter((p) => 'value' in p && p.value != null)
+    expect(finite.length).toBeGreaterThan(100)
+    // Signals array is valid (may be empty on this sine fixture)
+    expect(Array.isArray(result.signals)).toBe(true)
+    expect(result.equity.length).toBe(800)
   })
 })

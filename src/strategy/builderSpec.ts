@@ -48,13 +48,15 @@ export type BuilderOp =
 export type BarField = 'open' | 'high' | 'low' | 'close' | 'volume'
 
 export type BuilderOperand =
-  | { type: 'close' }
-  | { type: 'bar'; field: BarField }
+  | { type: 'close'; offset?: number }
+  | { type: 'bar'; field: BarField; offset?: number }
   | { type: 'constant'; value: number }
   | {
       type: 'indicator'
       ref: string
       output?: BuilderOutputKey
+      /** Bars back: `id.field[1]` → previous bar. */
+      offset?: number
     }
 
 export interface BuilderCondition {
