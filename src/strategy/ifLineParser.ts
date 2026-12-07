@@ -1,10 +1,13 @@
 /**
- * If-line expression parser with parentheses, AND/OR precedence, and lookbacks.
- * AND binds tighter than OR. Supports `id.field[n]`, bare `id` (= id.main), close[n].
+ * If-line expression parser with parentheses, AND/OR precedence, lookbacks, and arithmetic.
+ * AND binds tighter than OR. Supports:
+ *   bare `id` (= id.main), `id[n]`, `id.field[n]`, `close[n]`
+ *   arithmetic on either side: `ema - ema[1] > 0`, `(close / close[1]) > 1.01`
  */
 
 import type {
   BarField,
+  BuilderArithOp,
   BuilderCondition,
   BuilderIndicator,
   BuilderOperand,
@@ -28,6 +31,7 @@ type Tok =
   | { t: 'id'; v: string }
   | { t: 'num'; v: number }
   | { t: 'op'; v: BuilderOp | 'and' | 'or' | 'cross' | 'cross_below' }
+  | { t: 'arith'; v: BuilderArithOp }
   | { t: 'lp' }
   | { t: 'rp' }
 
@@ -36,6 +40,14 @@ class ParseError extends Error {
     super(message)
     this.name = 'IfLineParseError'
   }
+}
+
+function arithFromChar(c: string): BuilderArithOp | null {
+  if (c === '+') return 'add'
+  if (c === '-') return 'sub'
+  if (c === '*') return 'mul'
+  if (c === '/') return 'div'
+  return null
 }
 
 function tokenize(src: string): Tok[] {
@@ -78,10 +90,23 @@ function tokenize(src: string): Tok[] {
       i += 1
       continue
     }
-    // identifier with optional .field and optional [n] lookback
+    // Binary arithmetic. Leading `-` before a number stays a signed literal.
+    const a = arithFromChar(c)
+    if (a) {
+      if (c === '-' && /\d/.test(s[i + 1] ?? '')) {
+        // fall through to number match
+      } else {
+        out.push({ t: 'arith', v: a })
+        i += 1
+        continue
+      }
+    }
+    // identifier with optional .field and optional [n] lookback, or number
     const m = s
       .slice(i)
-      .match(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?(?:\[\d+\])?|^-?\d+(?:\.\d+)?/)
+      .match(
+        /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?(?:\[\d+\])?|^-?\d+(?:\.\d+)?/,
+      )
     if (!m) {
       throw new ParseError(`Token inesperado perto de «${s.slice(i, i + 12)}»`)
     }
@@ -121,7 +146,7 @@ function tokenize(src: string): Tok[] {
   return out
 }
 
-function parseOperand(
+function parseAtomOperand(
   tok: Tok,
   byId: Map<string, BuilderIndicator>,
 ): BuilderOperand {
@@ -223,8 +248,48 @@ class Parser {
     return { kind: 'group', join: 'and', parts }
   }
 
+  /**
+   * Look ahead from current `(` to its matching `)`.
+   * If the interior has a comparison / and / or at relative depth 0, the paren
+   * is a boolean group; otherwise it belongs to arithmetic (`(ema - ema[1]) > 0`).
+   */
+  private parenIsBooleanGroup(): boolean {
+    if (this.peek()?.t !== 'lp') return false
+    let depth = 0
+    for (let k = this.i; k < this.toks.length; k++) {
+      const t = this.toks[k]
+      if (t.t === 'lp') {
+        depth += 1
+        continue
+      }
+      if (t.t === 'rp') {
+        depth -= 1
+        if (depth === 0) return false
+        continue
+      }
+      if (depth !== 1) continue
+      if (t.t === 'op') {
+        const v = t.v
+        if (
+          v === 'and' ||
+          v === 'or' ||
+          v === 'gt' ||
+          v === 'lt' ||
+          v === 'ge' ||
+          v === 'le' ||
+          v === 'cross' ||
+          v === 'cross_below'
+        ) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  /** Boolean primary: `(expr)` or a comparison (arith may use its own parens). */
   private parsePrimary(): IfLineNode {
-    if (this.peek()?.t === 'lp') {
+    if (this.peek()?.t === 'lp' && this.parenIsBooleanGroup()) {
       this.take()
       const inner = this.parseOr()
       if (this.peek()?.t !== 'rp') {
@@ -237,9 +302,7 @@ class Parser {
   }
 
   private parseComparison(): IfLineNode {
-    const leftTok = this.take()
-    if (!leftTok) throw new ParseError('Expressão vazia')
-    const left = parseOperand(leftTok, this.byId)
+    const left = this.parseArith()
     const opTok = this.take()
     if (!opTok || opTok.t !== 'op') {
       throw new ParseError('Esperava um operador (>, <, crosses, …)')
@@ -259,10 +322,49 @@ class Parser {
       throw new ParseError(`Operador inesperado «${opTok.v}»`)
     }
 
-    const rightTok = this.take()
-    if (!rightTok) throw new ParseError('Falta o lado direito da comparação')
-    const right = parseOperand(rightTok, this.byId)
+    const right = this.parseArith()
     return { kind: 'atom', cond: { left, right, op } }
+  }
+
+  /** Arithmetic: + - bind looser than * /. */
+  private parseArith(): BuilderOperand {
+    let left = this.parseTerm()
+    while (this.peek()?.t === 'arith') {
+      const v = (this.peek() as { v: BuilderArithOp }).v
+      if (v !== 'add' && v !== 'sub') break
+      this.take()
+      const right = this.parseTerm()
+      left = { type: 'arith', op: v, left, right }
+    }
+    return left
+  }
+
+  private parseTerm(): BuilderOperand {
+    let left = this.parseFactor()
+    while (this.peek()?.t === 'arith') {
+      const v = (this.peek() as { v: BuilderArithOp }).v
+      if (v !== 'mul' && v !== 'div') break
+      this.take()
+      const right = this.parseFactor()
+      left = { type: 'arith', op: v, left, right }
+    }
+    return left
+  }
+
+  /** Factor: parenthesized arith or a leaf operand (id / id[n] / number). */
+  private parseFactor(): BuilderOperand {
+    if (this.peek()?.t === 'lp') {
+      this.take()
+      const inner = this.parseArith()
+      if (this.peek()?.t !== 'rp') {
+        throw new ParseError('Parêntese «)» em falta na expressão aritmética')
+      }
+      this.take()
+      return inner
+    }
+    const tok = this.take()
+    if (!tok) throw new ParseError('Expressão vazia')
+    return parseAtomOperand(tok, this.byId)
   }
 }
 

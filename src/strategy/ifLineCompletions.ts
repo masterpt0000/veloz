@@ -241,7 +241,8 @@ export function analyzeIfLineCompletion(
   // Ident mode: only when token looks like an identifier start (or empty after operator/space)
   // Show suggestions when we have at least 1 char, or just typed nothing after a separator
   const before = i > 0 ? text[i - 1] : ''
-  const atBoundary = i === 0 || /[\s(<>!=]/.test(before)
+  // After spaces, parens, compares, or arithmetic (+ - * /) — allow id suggestions
+  const atBoundary = i === 0 || /[\s(<>!=+\-*/]/.test(before)
   const afterLogic =
     /\band\s$/i.test(text.slice(Math.max(0, i - 4), i)) ||
     /\bor\s$/i.test(text.slice(Math.max(0, i - 3), i))

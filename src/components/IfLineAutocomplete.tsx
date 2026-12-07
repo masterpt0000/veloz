@@ -37,7 +37,7 @@ export function IfLineAutocomplete({
   onChange,
   indicators,
   label = 'If-line (opcional, estilo backtest)',
-  placeholder = 'ex.: rsi14 < 30 and close < bb.lower',
+  placeholder = 'ex.: ema > ema[1] and close > close[1]',
 }: IfLineAutocompleteProps) {
   const external = value ?? ''
   const [draft, setDraft] = useState(external)

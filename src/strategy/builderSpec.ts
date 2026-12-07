@@ -47,6 +47,9 @@ export type BuilderOp =
 
 export type BarField = 'open' | 'high' | 'low' | 'close' | 'volume'
 
+/** Arithmetic between operands in if-lines (`ema - ema[1]`, `close / close[1]`). */
+export type BuilderArithOp = 'add' | 'sub' | 'mul' | 'div'
+
 export type BuilderOperand =
   | { type: 'close'; offset?: number }
   | { type: 'bar'; field: BarField; offset?: number }
@@ -55,8 +58,14 @@ export type BuilderOperand =
       type: 'indicator'
       ref: string
       output?: BuilderOutputKey
-      /** Bars back: `id.field[1]` → previous bar. */
+      /** Bars back: bare `id[1]` or `id.field[1]` → previous bar. */
       offset?: number
+    }
+  | {
+      type: 'arith'
+      op: BuilderArithOp
+      left: BuilderOperand
+      right: BuilderOperand
     }
 
 export interface BuilderCondition {
@@ -276,8 +285,16 @@ export function renameBuilderIndicatorRefs(
 ): VelozBuilderSpec {
   if (!from || !to || from === to) return spec
 
-  const renameOperand = (op: BuilderOperand): BuilderOperand =>
-    op.type === 'indicator' && op.ref === from ? { ...op, ref: to } : op
+  const renameOperand = (op: BuilderOperand): BuilderOperand => {
+    if (op.type === 'arith') {
+      return {
+        ...op,
+        left: renameOperand(op.left),
+        right: renameOperand(op.right),
+      }
+    }
+    return op.type === 'indicator' && op.ref === from ? { ...op, ref: to } : op
+  }
 
   const renameExpr = (expr: BuilderExpr | null): BuilderExpr | null => {
     if (!expr) return expr

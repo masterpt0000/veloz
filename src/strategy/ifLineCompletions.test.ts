@@ -36,6 +36,18 @@ describe('if-line field catalog vs engine pack', () => {
     }
   })
 
+  it('suggests indicator ids after arithmetic operators', () => {
+    const indicators = [defaultBuilderIndicator('ema', { id: 'ema' })]
+    const text = 'ema - '
+    const ctx = analyzeIfLineCompletion(text, text.length, indicators)
+    // empty token after "-" should not open (requires a char); typing "e" should
+    const text2 = 'ema - e'
+    const ctx2 = analyzeIfLineCompletion(text2, text2.length, indicators)
+    expect(ctx2?.mode).toBe('ident')
+    expect(ctx2!.items.map((i) => i.insert)).toContain('ema')
+    expect(ctx).toBeNull()
+  })
+
   it('aliases resolve to pack keys that exist', () => {
     expect(resolveFieldAlias('bb', 'pctb')).toBe('percentB')
     expect(resolveFieldAlias('bb', 'basis')).toBe('mid')
