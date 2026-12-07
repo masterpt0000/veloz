@@ -218,6 +218,7 @@ export type OptimizeWorkerRequest = {
   axes: OptimizeAxis[]
   initialCapital: number
   maxCombos?: number
+  chartTimeframe?: import('../types').Timeframe
 }
 
 export type OptimizeCancelRequest = {

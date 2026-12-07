@@ -2,7 +2,7 @@
  * Client API for builder parameter optimization (runs in backtest worker).
  */
 
-import type { Bar } from '../types'
+import type { Bar, Timeframe } from '../types'
 import type { VelozBuilderSpec } from './builderSpec'
 import BacktestWorker from './backtestWorker?worker'
 import {
@@ -28,6 +28,7 @@ export interface RunOptimizeOptions {
   axes: OptimizeAxis[]
   initialCapital?: number
   maxCombos?: number
+  chartTimeframe?: Timeframe
   onProgress?: (done: number, total: number) => void
   signal?: AbortSignal
 }
@@ -108,6 +109,7 @@ export function runOptimize(
       axes: options.axes,
       initialCapital,
       maxCombos,
+      chartTimeframe: options.chartTimeframe,
     }
     w.postMessage(payload)
   })
