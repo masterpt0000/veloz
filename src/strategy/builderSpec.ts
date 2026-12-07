@@ -92,10 +92,46 @@ export interface BuilderRules {
   exitShortIf: string | null
 }
 
+/** Close a fraction of the original position once profit reaches a target. */
+export interface BuilderPartialExit {
+  /** Unrealized profit % that arms this level (intrabar high/low). */
+  profitPct: number
+  /** Percent of the *original* position to close (1–100). */
+  closePct: number
+}
+
 export interface BuilderRisk {
   takeProfitPct: number
   stopLossPct: number
   trailingStopPct: number
+  /**
+   * ATR stop: stop distance = stopLossAtrMult × ATR(stopLossAtrPeriod) at entry.
+   * 0 = off. Can combine with % stop (tighter of the two wins).
+   */
+  stopLossAtrMult: number
+  stopLossAtrPeriod: number
+  /**
+   * After unrealized profit reaches this %, move stop to entry (break-even).
+   * 0 = off.
+   */
+  breakEvenTriggerPct: number
+  /** Scaled exits at profit targets (empty = off). */
+  partialExits: BuilderPartialExit[]
+  /** Force-close remaining size after N bars in the trade. 0 = off. */
+  closeAfterBars: number
+}
+
+export function defaultBuilderRisk(): BuilderRisk {
+  return {
+    takeProfitPct: 0,
+    stopLossPct: 0,
+    trailingStopPct: 0,
+    stopLossAtrMult: 0,
+    stopLossAtrPeriod: 14,
+    breakEvenTriggerPct: 0,
+    partialExits: [],
+    closeAfterBars: 0,
+  }
 }
 
 export interface VelozBuilderSpec {
@@ -228,7 +264,7 @@ export function defaultBuilderSpec(name = 'Nova estratégia (builder)'): VelozBu
       exitLongIf: null,
       exitShortIf: null,
     },
-    risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+    risk: defaultBuilderRisk(),
   }
 }
 
@@ -269,12 +305,38 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
       exitLongIf: strOrNull(rules.exitLongIf),
       exitShortIf: strOrNull(rules.exitShortIf),
     },
-    risk: {
-      takeProfitPct: num(risk.takeProfitPct, 0),
-      stopLossPct: num(risk.stopLossPct, 0),
-      trailingStopPct: num(risk.trailingStopPct, 0),
-    },
+    risk: normalizeRisk(risk),
   }
+}
+
+function normalizeRisk(raw: unknown): BuilderRisk {
+  const base = defaultBuilderRisk()
+  if (!raw || typeof raw !== 'object') return base
+  const risk = raw as Partial<BuilderRisk>
+  const partialExits = Array.isArray(risk.partialExits)
+    ? risk.partialExits
+        .filter((p): p is BuilderPartialExit => !!p && typeof p === 'object')
+        .map((p) => ({
+          profitPct: num(p.profitPct, 0),
+          closePct: clamp(num(p.closePct, 0), 0, 100),
+        }))
+        .filter((p) => p.profitPct > 0 && p.closePct > 0)
+        .slice(0, 5)
+    : []
+  return {
+    takeProfitPct: num(risk.takeProfitPct, 0),
+    stopLossPct: num(risk.stopLossPct, 0),
+    trailingStopPct: num(risk.trailingStopPct, 0),
+    stopLossAtrMult: num(risk.stopLossAtrMult, 0),
+    stopLossAtrPeriod: Math.max(1, Math.floor(num(risk.stopLossAtrPeriod, 14)) || 14),
+    breakEvenTriggerPct: num(risk.breakEvenTriggerPct, 0),
+    partialExits,
+    closeAfterBars: Math.max(0, Math.floor(num(risk.closeAfterBars, 0))),
+  }
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v))
 }
 
 /** Rewrite indicator refs inside structured rules + free-text if-lines. */

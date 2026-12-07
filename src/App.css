@@ -976,10 +976,69 @@ html[data-theme='dark'] .indicator-chip-value {
 .params-risk-row {
   padding-top: 4px;
   border-top: 1px dashed var(--line);
+  flex-wrap: wrap;
+}
+
+.params-risk-exits {
+  gap: 8px 12px;
+}
+
+.params-partials {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.params-partials-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.params-partials-head h4 {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.params-partials-empty {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.params-partial-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.params-partial-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+
+.strategy-params-editor.compact .params-partials {
+  max-width: 100%;
 }
 
 .risk-hint {
   margin: 0 2px 4px;
+}
+
+@media (max-width: 720px) {
+  .params-risk-exits .simple-field.narrow,
+  .params-partial-row .simple-field.narrow {
+    flex: 1 1 40%;
+    min-width: 110px;
+  }
 }
 
 .chart-params-bar {

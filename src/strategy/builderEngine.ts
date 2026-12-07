@@ -17,6 +17,7 @@ import {
   type BuilderExpr,
   type BuilderIndicator,
   type BuilderOperand,
+  type BuilderPartialExit,
   type VelozBuilderSpec,
 } from './builderSpec'
 import {
@@ -24,6 +25,7 @@ import {
   packToChartIndicators,
   type SeriesPack,
 } from './indicators/compute'
+import { atr as computeAtr } from './indicators/math'
 import {
   parseIfLine,
   parseIfLineDetailed,
@@ -235,6 +237,24 @@ function resolveRule(
   return fallback
 }
 
+type OpenPos = {
+  side: 'long' | 'short'
+  entry: number
+  entryTime: number
+  entryIdx: number
+  best: number
+  /** Remaining fraction of original size (1 = full). */
+  size: number
+  /** Capital frozen at entry (all-in model). */
+  entryCapital: number
+  /** Realized PnL from partial exits while trade is open. */
+  realizedPnl: number
+  /** Absolute ATR stop price locked at entry, or null. */
+  atrStop: number | null
+  breakEvenArmed: boolean
+  partialTaken: boolean[]
+}
+
 export function runBuilderSpec(
   bars: Bar[],
   rawSpec: unknown,
@@ -283,36 +303,71 @@ export function runBuilderSpec(
   const tpR = spec.risk.takeProfitPct / 100
   const slR = spec.risk.stopLossPct / 100
   const trailR = spec.risk.trailingStopPct / 100
+  const atrMult = spec.risk.stopLossAtrMult
+  const atrPeriod = spec.risk.stopLossAtrPeriod
+  const beR = spec.risk.breakEvenTriggerPct / 100
+  const partialLevels: BuilderPartialExit[] = spec.risk.partialExits
+  const closeAfterBars = spec.risk.closeAfterBars
 
-  type Pos =
-    | { side: null }
-    | {
-        side: 'long' | 'short'
-        entry: number
-        entryTime: number
-        entryIdx: number
-        best: number
-      }
+  const atrSeries =
+    atrMult > 0
+      ? computeAtr(barsArr.high, barsArr.low, barsArr.close, atrPeriod)
+      : null
 
-  let pos: Pos = { side: null }
+  let pos: OpenPos | null = null
   let capital = initialCapital
   const trades: Trade[] = []
   const signals: Signal[] = []
   const equityRaw = new Float64Array(n)
 
-  const closePos = (exitPx: number, i: number, label: string) => {
-    if (!pos.side) return
+  const pnlRet = (side: 'long' | 'short', entry: number, exitPx: number) =>
+    side === 'long' ? (exitPx - entry) / entry : (entry - exitPx) / entry
+
+  const openPos = (
+    side: 'long' | 'short',
+    entry: number,
+    entryTime: number,
+    entryIdx: number,
+  ): OpenPos => {
+    let atrStop: number | null = null
+    if (atrSeries && atrMult > 0) {
+      const av = atrSeries[entryIdx]
+      if (av != null && Number.isFinite(av) && av > 0) {
+        atrStop =
+          side === 'long' ? entry - atrMult * av : entry + atrMult * av
+      }
+    }
+    return {
+      side,
+      entry,
+      entryTime,
+      entryIdx,
+      best: entry,
+      size: 1,
+      entryCapital: capital,
+      realizedPnl: 0,
+      atrStop,
+      breakEvenArmed: false,
+      partialTaken: partialLevels.map(() => false),
+    }
+  }
+
+  /** Realize `frac` of original size; returns true if position fully closed. */
+  const realize = (
+    exitPx: number,
+    i: number,
+    label: string,
+    fracOfOriginal: number,
+  ): boolean => {
+    if (!pos) return true
+    const f = Math.min(Math.max(fracOfOriginal, 0), pos.size)
+    if (f <= 0) return false
     const side = pos.side
-    const pnl =
-      side === 'long'
-        ? ((exitPx - pos.entry) / pos.entry) * capital
-        : ((pos.entry - exitPx) / pos.entry) * capital
-    const pnlPct =
-      side === 'long'
-        ? ((exitPx - pos.entry) / pos.entry) * 100
-        : ((pos.entry - exitPx) / pos.entry) * 100
-    // Mark-to-market style: apply return on full capital (simple, fast)
-    capital = capital * (1 + pnlPct / 100)
+    const ret = pnlRet(side, pos.entry, exitPx)
+    const pnl = pos.entryCapital * f * ret
+    const pnlPct = ret * 100
+    pos.realizedPnl += pnl
+    pos.size -= f
     trades.push({
       entryTime: pos.entryTime,
       exitTime: bars[i].time,
@@ -329,7 +384,44 @@ export function runBuilderSpec(
       price: exitPx,
       label,
     })
-    pos = { side: null }
+    if (pos.size < 1e-9) {
+      capital = pos.entryCapital + pos.realizedPnl
+      pos = null
+      return true
+    }
+    return false
+  }
+
+  const closeAll = (exitPx: number, i: number, label: string) => {
+    if (!pos) return
+    realize(exitPx, i, label, pos.size)
+  }
+
+  const pickStop = (
+    side: 'long' | 'short',
+    entry: number,
+    atrStop: number | null,
+    breakEvenArmed: boolean,
+  ): { px: number; label: string } | null => {
+    const candidates: { px: number; label: string }[] = []
+    if (slR > 0) {
+      candidates.push({
+        px: side === 'long' ? entry * (1 - slR) : entry * (1 + slR),
+        label: 'SL',
+      })
+    }
+    if (atrStop != null) {
+      candidates.push({ px: atrStop, label: 'ATR' })
+    }
+    if (breakEvenArmed) {
+      candidates.push({ px: entry, label: 'BE' })
+    }
+    if (!candidates.length) return null
+    // Long: stop below entry → tighter = higher px. Short: tighter = lower px.
+    return candidates.reduce((best, cur) => {
+      if (side === 'long') return cur.px >= best.px ? cur : best
+      return cur.px <= best.px ? cur : best
+    })
   }
 
   for (let i = 0; i < n; i++) {
@@ -342,80 +434,151 @@ export function runBuilderSpec(
     const exitLong = evalRule(exitLE, i, barsArr, series)
     const exitShort = evalRule(exitSE, i, barsArr, series)
 
-    if (!pos.side) {
+    if (!pos) {
       if (wantLong) {
-        pos = { side: 'long', entry: c, entryTime: t, entryIdx: i, best: c }
+        pos = openPos('long', c, t, i)
         signals.push({ time: t, side: 'buy', price: c, label: 'L' })
       } else if (wantShort) {
-        pos = { side: 'short', entry: c, entryTime: t, entryIdx: i, best: c }
+        pos = openPos('short', c, t, i)
         signals.push({ time: t, side: 'sell', price: c, label: 'S' })
       }
     } else if (pos.side === 'long') {
       let done = false
-      if (slR > 0 && l <= pos.entry * (1 - slR)) {
-        closePos(pos.entry * (1 - slR), i, 'SL')
-        done = true
+
+      // Lock ATR stop on first bar ATR is available (entry may be in warmup).
+      if (pos.atrStop == null && atrSeries && atrMult > 0) {
+        const av = atrSeries[i]
+        if (av != null && Number.isFinite(av) && av > 0) {
+          pos.atrStop = pos.entry - atrMult * av
+        }
       }
-      if (!done && tpR > 0 && h >= pos.entry * (1 + tpR)) {
-        closePos(pos.entry * (1 + tpR), i, 'TP')
-        done = true
+
+      // Arm break-even from intrabar high
+      if (!pos.breakEvenArmed && beR > 0 && h >= pos.entry * (1 + beR)) {
+        pos.breakEvenArmed = true
       }
-      if (!done && trailR > 0) {
+
+      const stop = pickStop(pos.side, pos.entry, pos.atrStop, pos.breakEvenArmed)
+      if (stop && l <= stop.px) {
+        done = realize(stop.px, i, stop.label, pos.size)
+      }
+
+      // Partial profit targets (before full TP)
+      if (!done && pos && partialLevels.length) {
+        for (let pi = 0; pi < partialLevels.length; pi++) {
+          if (!pos || done) break
+          if (pos.partialTaken[pi]) continue
+          const lvl = partialLevels[pi]
+          const target = pos.entry * (1 + lvl.profitPct / 100)
+          if (h >= target) {
+            pos.partialTaken[pi] = true
+            const frac = lvl.closePct / 100
+            const closed = realize(target, i, `P${pi + 1}`, frac)
+            if (closed) done = true
+          }
+        }
+      }
+
+      if (!done && pos && tpR > 0 && h >= pos.entry * (1 + tpR)) {
+        done = realize(pos.entry * (1 + tpR), i, 'TP', pos.size)
+      }
+      if (!done && pos && trailR > 0) {
         pos.best = Math.max(pos.best, h)
         const trailPx = pos.best * (1 - trailR)
         if (l <= trailPx) {
-          closePos(trailPx, i, 'TR')
-          done = true
+          done = realize(trailPx, i, 'TR', pos.size)
         }
       }
-      if (!done && exitLong) {
-        closePos(c, i, 'X')
-        done = true
+      if (
+        !done &&
+        pos &&
+        closeAfterBars > 0 &&
+        i - pos.entryIdx >= closeAfterBars
+      ) {
+        done = realize(c, i, 'NB', pos.size)
       }
-      if (!done && wantShort) {
-        closePos(c, i, 'Flip')
-        pos = { side: 'short', entry: c, entryTime: t, entryIdx: i, best: c }
+      if (!done && pos && exitLong) {
+        done = realize(c, i, 'X', pos.size)
+      }
+      if (!done && pos && wantShort) {
+        closeAll(c, i, 'Flip')
+        pos = openPos('short', c, t, i)
         signals.push({ time: t, side: 'sell', price: c, label: 'S' })
         done = true
       }
-      if (!done) pos.best = Math.max(pos.best, h)
+      if (!done && pos) pos.best = Math.max(pos.best, h)
     } else {
       let done = false
-      if (slR > 0 && h >= pos.entry * (1 + slR)) {
-        closePos(pos.entry * (1 + slR), i, 'SL')
-        done = true
+
+      if (pos.atrStop == null && atrSeries && atrMult > 0) {
+        const av = atrSeries[i]
+        if (av != null && Number.isFinite(av) && av > 0) {
+          pos.atrStop = pos.entry + atrMult * av
+        }
       }
-      if (!done && tpR > 0 && l <= pos.entry * (1 - tpR)) {
-        closePos(pos.entry * (1 - tpR), i, 'TP')
-        done = true
+
+      if (!pos.breakEvenArmed && beR > 0 && l <= pos.entry * (1 - beR)) {
+        pos.breakEvenArmed = true
       }
-      if (!done && trailR > 0) {
+
+      const stop = pickStop(pos.side, pos.entry, pos.atrStop, pos.breakEvenArmed)
+      if (stop && h >= stop.px) {
+        done = realize(stop.px, i, stop.label, pos.size)
+      }
+
+      if (!done && pos && partialLevels.length) {
+        for (let pi = 0; pi < partialLevels.length; pi++) {
+          if (!pos || done) break
+          if (pos.partialTaken[pi]) continue
+          const lvl = partialLevels[pi]
+          const target = pos.entry * (1 - lvl.profitPct / 100)
+          if (l <= target) {
+            pos.partialTaken[pi] = true
+            const frac = lvl.closePct / 100
+            const closed = realize(target, i, `P${pi + 1}`, frac)
+            if (closed) done = true
+          }
+        }
+      }
+
+      if (!done && pos && tpR > 0 && l <= pos.entry * (1 - tpR)) {
+        done = realize(pos.entry * (1 - tpR), i, 'TP', pos.size)
+      }
+      if (!done && pos && trailR > 0) {
         pos.best = Math.min(pos.best, l)
         const trailPx = pos.best * (1 + trailR)
         if (h >= trailPx) {
-          closePos(trailPx, i, 'TR')
-          done = true
+          done = realize(trailPx, i, 'TR', pos.size)
         }
       }
-      if (!done && exitShort) {
-        closePos(c, i, 'X')
-        done = true
+      if (
+        !done &&
+        pos &&
+        closeAfterBars > 0 &&
+        i - pos.entryIdx >= closeAfterBars
+      ) {
+        done = realize(c, i, 'NB', pos.size)
       }
-      if (!done && wantLong) {
-        closePos(c, i, 'Flip')
-        pos = { side: 'long', entry: c, entryTime: t, entryIdx: i, best: c }
+      if (!done && pos && exitShort) {
+        done = realize(c, i, 'X', pos.size)
+      }
+      if (!done && pos && wantLong) {
+        closeAll(c, i, 'Flip')
+        pos = openPos('long', c, t, i)
         signals.push({ time: t, side: 'buy', price: c, label: 'L' })
         done = true
       }
-      if (!done) pos.best = Math.min(pos.best, l)
+      if (!done && pos) pos.best = Math.min(pos.best, l)
     }
 
-    // Equity mark
-    if (!pos.side) equityRaw[i] = capital
+    // Equity mark (all-in + partial-aware)
+    if (!pos) equityRaw[i] = capital
     else if (pos.side === 'long') {
-      equityRaw[i] = capital * (c / pos.entry)
+      const ur = pos.entryCapital * pos.size * (c / pos.entry - 1)
+      equityRaw[i] = pos.entryCapital + pos.realizedPnl + ur
     } else {
-      equityRaw[i] = capital * (2 - c / pos.entry)
+      const ur = pos.entryCapital * pos.size * (1 - c / pos.entry)
+      equityRaw[i] = pos.entryCapital + pos.realizedPnl + ur
     }
   }
 
