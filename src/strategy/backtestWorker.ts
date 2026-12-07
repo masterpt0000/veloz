@@ -105,6 +105,7 @@ function runBuiltin(req: BacktestRequest): BacktestResponse {
         req.bars,
         req.builtinParams,
         req.initialCapital,
+        { chartTimeframe: req.chartTimeframe },
       )
       return { id: req.id, ok: true, result }
     }
@@ -153,7 +154,9 @@ function runOptimize(req: OptimizeWorkerRequest): void {
     const values = grid.combos[i]
     try {
       const spec = applyAxisValues(req.baseSpec, req.axes, values)
-      const result = runBuilderSpec(req.bars, spec, req.initialCapital)
+      const result = runBuilderSpec(req.bars, spec, req.initialCapital, {
+        chartTimeframe: req.chartTimeframe,
+      })
       rows.push({ index: i, values, metrics: result.metrics })
     } catch {
       // Skip invalid combo (e.g. bad period) — do not abort the whole grid.

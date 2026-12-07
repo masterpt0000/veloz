@@ -3,6 +3,8 @@
  * plus optional source (close / hl2 / another indicator).
  */
 
+import type { Timeframe } from '../types'
+import { TIMEFRAMES } from '../data/symbols'
 import {
   INDICATOR_META,
   defaultBuilderIndicator,
@@ -16,12 +18,15 @@ import {
   PRICE_SOURCE_LABELS,
   kindSupportsSource,
 } from '../strategy/indicatorSources'
+import { isHigherTimeframe } from '../strategy/multiTimeframe'
 
 interface IndicatorParamFieldsProps {
   ind: BuilderIndicator
   onChange: (next: BuilderIndicator) => void
   /** Other indicators available as sources (exclude self). */
   indicators?: BuilderIndicator[]
+  /** Chart TF — only higher TFs are offered for MTF. */
+  chartTimeframe?: Timeframe
 }
 
 const PARAM_LABELS: Record<string, string> = {
@@ -63,10 +68,14 @@ export function IndicatorParamFields({
   ind,
   onChange,
   indicators = [],
+  chartTimeframe = '1h',
 }: IndicatorParamFieldsProps) {
   const meta = INDICATOR_META[ind.kind]
   const params = meta.params
   const showSource = kindSupportsSource(ind.kind)
+  const higherTfs = TIMEFRAMES.filter((t) =>
+    isHigherTimeframe(chartTimeframe, t.id),
+  )
 
   // Ichimoku-friendly labels
   const labelFor = (key: string): string => {
@@ -122,7 +131,30 @@ export function IndicatorParamFields({
           </select>
         </label>
       )}
-      {params.length === 0 && !showSource ? (
+      {higherTfs.length > 0 && (
+        <label className="simple-field narrow">
+          <span>TF</span>
+          <select
+            value={ind.timeframe ?? ''}
+            title="Timeframe superior (sem lookahead)"
+            onChange={(e) => {
+              const v = e.target.value as Timeframe | ''
+              const next = { ...ind }
+              if (v) next.timeframe = v
+              else delete next.timeframe
+              onChange(next)
+            }}
+          >
+            <option value="">Gráfico</option>
+            {higherTfs.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {params.length === 0 && !showSource && higherTfs.length === 0 ? (
         <span className="muted params-none">—</span>
       ) : (
         params.map((key) => (

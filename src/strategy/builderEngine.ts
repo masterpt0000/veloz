@@ -26,8 +26,15 @@ import {
   type SeriesPack,
 } from './indicators/compute'
 import { orderVariables } from './builderVariables'
-import { orderIndicators } from './indicatorSources'
+import { orderIndicators, sourceDependsOn } from './indicatorSources'
 import { atr as computeAtr } from './indicators/math'
+import {
+  aggregateBars,
+  alignPackNoLookahead,
+  isHigherTimeframe,
+} from './multiTimeframe'
+import { getTimeframeSeconds } from '../data/symbols'
+import type { Timeframe } from '../types'
 import {
   compileVariables,
   parseIfLine,
@@ -59,14 +66,31 @@ type VarEnv = {
   boolSeries: Map<string, boolean[]>
 }
 
-function buildSeries(bars: Bar[], indicators: BuilderIndicator[]): SeriesMap {
+function buildSeries(
+  bars: Bar[],
+  indicators: BuilderIndicator[],
+  chartTimeframe: Timeframe = '1h',
+): SeriesMap {
   const ordered = orderIndicators(indicators)
   if (!ordered.ok) throw new Error(ordered.error)
   const byId = new Map(indicators.map((i) => [i.id, i]))
   const map: SeriesMap = {}
   for (const id of ordered.order) {
     const ind = byId.get(id)!
-    map[id] = computeIndicatorPack(bars, ind, map)
+    const htf = ind.timeframe
+    if (htf && isHigherTimeframe(chartTimeframe, htf)) {
+      if (sourceDependsOn(ind.source)) {
+        throw new Error(
+          `Indicador «${id}»: timeframe ${htf} não combina com fonte de outro indicador (use close/hlc3/…)`,
+        )
+      }
+      const htfSec = getTimeframeSeconds(htf)
+      const htfBars = aggregateBars(bars, htfSec)
+      const pack = computeIndicatorPack(htfBars, { ...ind, timeframe: undefined }, {})
+      map[id] = alignPackNoLookahead(bars, htfBars, pack, htfSec)
+    } else {
+      map[id] = computeIndicatorPack(bars, ind, map)
+    }
   }
   return map
 }
@@ -425,13 +449,20 @@ type OpenPos = {
   partialTaken: boolean[]
 }
 
+export interface RunBuilderOptions {
+  /** Chart / strategy base timeframe (for HTF alignment). Default 1h. */
+  chartTimeframe?: Timeframe
+}
+
 export function runBuilderSpec(
   bars: Bar[],
   rawSpec: unknown,
   initialCapital = 10_000,
+  options?: RunBuilderOptions,
 ): BacktestResult {
   const started = performance.now()
   const spec = normalizeBuilderSpec(rawSpec)
+  const chartTimeframe = options?.chartTimeframe ?? '1h'
   const n = bars.length
   const barsArr: BarArrays = {
     open: bars.map((b) => b.open),
@@ -443,7 +474,7 @@ export function runBuilderSpec(
   const closes = barsArr.close
   const highs = barsArr.high
   const lows = barsArr.low
-  const series = buildSeries(bars, spec.indicators)
+  const series = buildSeries(bars, spec.indicators, chartTimeframe)
 
   const variables = spec.variables ?? []
   const ordered = orderVariables(variables, spec.indicators)

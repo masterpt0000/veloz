@@ -92,11 +92,12 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             <code>close[1]</code>; bare <code>id</code> = <code>id.main</code>.
             Variáveis: <code>trend = ema &gt; ema[1]</code>. Funções:{' '}
             <code>crossover</code>/<code>highest</code>/<code>change</code>….
-            Fonte do indicador: close/hlc3/volume ou outro id (ex. EMA de RSI).
-            Em Avançado: JS <code>const</code>/<code>let</code> e{' '}
-            <code>ta.</code>. Builder: saídas ricas, risco %, DCA, sessão,
-            otimizar parâmetros (máx. 400 combos). No Histórico: selecione runs
-            para <strong>Comparar</strong> (métricas + equity) e exporte CSV de
+            Fonte: close/hlc3/volume ou outro id (ex. EMA de RSI). TF superior
+            (ex. EMA 1D no gráfico 1h) sem lookahead. Em Avançado: JS{' '}
+            <code>const</code>/<code>let</code> e <code>ta.</code>. Builder:
+            saídas ricas, risco %, DCA, sessão, otimizar parâmetros (máx. 400
+            combos). No Histórico: selecione runs para{' '}
+            <strong>Comparar</strong> (métricas + equity) e exporte CSV de
             trades/resumo.
           </p>
         </div>

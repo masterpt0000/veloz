@@ -502,6 +502,7 @@ export default function App() {
       const next = await runBacktest(runCode, bars, INITIAL_CAPITAL, {
         builtin: active.engine,
         builtinParams: builtinParams as Record<string, unknown> | undefined,
+        chartTimeframe: timeframe,
       })
       if (gen !== runGenRef.current) return
       setResult(next)
@@ -687,6 +688,7 @@ export default function App() {
             <StrategyBuilderForm
               key={library.activeId}
               spec={builderSpec}
+              chartTimeframe={timeframe}
               onChange={handleBuilderSpecChange}
             />
           ) : mode === 'simple' ? (
@@ -914,6 +916,7 @@ export default function App() {
                     <StrategyParamsEditor
                       compact
                       spec={builderSpec}
+                      chartTimeframe={timeframe}
                       onChange={handleBuilderSpecChange}
                     />
                   )}
@@ -946,6 +949,7 @@ export default function App() {
               spec={builderSpec}
               bars={bars}
               initialCapital={INITIAL_CAPITAL}
+              chartTimeframe={timeframe}
               onApplySpec={handleBuilderSpecChange}
             />
           )}

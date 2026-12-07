@@ -3,7 +3,7 @@
  */
 
 import { useMemo, useRef, useState } from 'react'
-import type { Bar } from '../types'
+import type { Bar, Timeframe } from '../types'
 import type { VelozBuilderSpec } from '../strategy/builderSpec'
 import {
   MAX_OPTIMIZE_COMBOS,
@@ -32,6 +32,7 @@ interface OptimizePanelProps {
   spec: VelozBuilderSpec
   bars: Bar[]
   initialCapital: number
+  chartTimeframe?: Timeframe
   onApplySpec: (next: VelozBuilderSpec) => void
 }
 
@@ -55,6 +56,7 @@ export function OptimizePanel({
   spec,
   bars,
   initialCapital,
+  chartTimeframe,
   onApplySpec,
 }: OptimizePanelProps) {
   const [open, setOpen] = useState(false)
@@ -145,6 +147,7 @@ export function OptimizePanel({
       const out = await runOptimize(bars, spec, {
         axes,
         initialCapital,
+        chartTimeframe,
         signal: ac.signal,
         onProgress: (done, total) => setProgress({ done, total }),
       })

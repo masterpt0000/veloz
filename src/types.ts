@@ -140,6 +140,8 @@ export interface BacktestRequest {
   builtin?: BuiltinEngine
   /** Params for builtin engines (JSON-serializable). */
   builtinParams?: Record<string, unknown>
+  /** Chart timeframe — used for builder HTF indicator alignment. */
+  chartTimeframe?: Timeframe
 }
 
 export type BacktestResponse =

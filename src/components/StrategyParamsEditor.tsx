@@ -3,6 +3,7 @@
  * Lives inside the builder so params can be tuned without switching modes.
  */
 
+import type { Timeframe } from '../types'
 import type {
   BuilderIndicator,
   BuilderPartialExit,
@@ -32,12 +33,14 @@ interface StrategyParamsEditorProps {
   onChange: (next: VelozBuilderSpec) => void
   /** Compact layout for chart side panel */
   compact?: boolean
+  chartTimeframe?: Timeframe
 }
 
 export function StrategyParamsEditor({
   spec,
   onChange,
   compact = false,
+  chartTimeframe = '1h',
 }: StrategyParamsEditorProps) {
   function patch(partial: Partial<VelozBuilderSpec>) {
     onChange({ ...spec, ...partial })
@@ -117,6 +120,7 @@ export function StrategyParamsEditor({
             <IndicatorParamFields
               ind={ind}
               indicators={spec.indicators}
+              chartTimeframe={chartTimeframe}
               onChange={(next) => updateIndicatorAt(index, () => next)}
             />
           </li>

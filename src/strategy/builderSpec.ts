@@ -1,8 +1,9 @@
 /**
  * Veloz strategy builder — adapted from masterpt0000/backtest ChartBuilderSpecV1.
- * Keeps indicators + rule expressions + risk; omits TA-Lib/feat/MTF for speed.
+ * Keeps indicators + rule expressions + risk; optional per-indicator higher TF.
  */
 
+import type { Timeframe } from '../types'
 import {
   ALL_OUTPUT_KEYS,
   BUILDER_INDICATOR_KINDS,
@@ -17,6 +18,8 @@ import { normalizeIndicatorSource } from './indicatorSources'
 
 export type { BuilderIndicatorKind, BuilderOutputKey }
 export { BUILDER_KIND_LABELS, BUILDER_INDICATOR_KINDS, INDICATOR_META }
+
+const TIMEFRAME_SET = new Set<Timeframe>(['1m', '5m', '15m', '1h', '4h', '1D'])
 
 export interface BuilderIndicator {
   id: string
@@ -42,6 +45,11 @@ export interface BuilderIndicator {
    * Ignored for OHLC/volume-native kinds.
    */
   source?: BuilderIndicatorSource
+  /**
+   * Optional higher timeframe for this indicator (e.g. `1D` on a `1h` chart).
+   * Aligned without lookahead (last completed HTF bar only).
+   */
+  timeframe?: Timeframe
 }
 
 export type BuilderOp =
@@ -305,6 +313,9 @@ export function defaultBuilderIndicator(
   const src = normalizeIndicatorSource(merged.source, kind)
   if (src) merged.source = src
   else delete merged.source
+  const tf = overrides.timeframe
+  if (tf && TIMEFRAME_SET.has(tf)) merged.timeframe = tf
+  else delete merged.timeframe
   return merged
 }
 

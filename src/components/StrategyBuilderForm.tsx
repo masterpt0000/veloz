@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { Timeframe } from '../types'
 import {
   BUILDER_INDICATOR_KINDS,
   BUILDER_KIND_LABELS,
@@ -24,12 +25,17 @@ import { StrategyParamsEditor } from './StrategyParamsEditor'
 interface StrategyBuilderFormProps {
   spec: VelozBuilderSpec
   onChange: (next: VelozBuilderSpec) => void
+  chartTimeframe?: Timeframe
 }
 
 const KINDS = BUILDER_INDICATOR_KINDS
 const OPS: BuilderOp[] = ['cross_up', 'cross_down', 'gt', 'lt', 'ge', 'le']
 
-export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps) {
+export function StrategyBuilderForm({
+  spec,
+  onChange,
+  chartTimeframe = '1h',
+}: StrategyBuilderFormProps) {
   // Stable React keys — never use the editable indicator id (duplicate/changing
   // keys remount rows and can spawn ghost DOM children).
   const rowKeysRef = useRef<string[]>([])
@@ -118,7 +124,11 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
       </header>
 
       <section className="simple-block params-block">
-        <StrategyParamsEditor spec={spec} onChange={onChange} />
+        <StrategyParamsEditor
+          spec={spec}
+          onChange={onChange}
+          chartTimeframe={chartTimeframe}
+        />
       </section>
 
       <section className="simple-block">
@@ -158,6 +168,7 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
                         id: x.id,
                         color: x.color,
                         source: x.source,
+                        timeframe: x.timeframe,
                       }),
                     )
                   }}
@@ -172,6 +183,7 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
               <IndicatorParamFields
                 ind={ind}
                 indicators={spec.indicators}
+                chartTimeframe={chartTimeframe}
                 onChange={(next) => updateIndicatorAt(index, () => next)}
               />
               <p className="muted builder-ind-help" title={INDICATOR_META[ind.kind].help}>
@@ -236,9 +248,9 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
       />
 
       <p className="muted builder-hint">
-        If-lines + variáveis + funções. Fonte do indicador: close/hlc3 ou outro
-        id (EMA de RSI). Erros inline; ciclos de fonte rejeitados; warmup NaN
-        não dispara.
+        If-lines + variáveis + funções. Fonte: close/hlc3 ou outro id (EMA de
+        RSI). TF: timeframe superior sem lookahead. Erros inline; ciclos
+        rejeitados; warmup NaN não dispara.
       </p>
       <p className="muted builder-hint risk-hint">
         Risco e posição em <strong>Parâmetros</strong>: TP/SL/trailing, stop ATR,

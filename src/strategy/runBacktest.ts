@@ -4,6 +4,7 @@ import type {
   BacktestResult,
   Bar,
   BuiltinEngine,
+  Timeframe,
 } from '../types'
 import BacktestWorker from './backtestWorker?worker'
 
@@ -23,6 +24,7 @@ function getWorker(): Worker {
 export interface RunBacktestOptions {
   builtin?: BuiltinEngine
   builtinParams?: Record<string, unknown>
+  chartTimeframe?: Timeframe
 }
 
 export function runBacktest(
@@ -83,6 +85,7 @@ export function runBacktest(
       initialCapital,
       builtin: options?.builtin,
       builtinParams: options?.builtinParams,
+      chartTimeframe: options?.chartTimeframe,
     }
     w.postMessage(payload)
   })
