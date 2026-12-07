@@ -13,6 +13,7 @@ import {
   type BuilderOutputKey,
 } from './indicators/meta'
 import { normalizeVariables } from './builderVariables'
+import { normalizeIndicatorSource } from './indicatorSources'
 
 export type { BuilderIndicatorKind, BuilderOutputKey }
 export { BUILDER_KIND_LABELS, BUILDER_INDICATOR_KINDS, INDICATOR_META }
@@ -36,6 +37,11 @@ export interface BuilderIndicator {
   factor: number
   visible: boolean
   color: string
+  /**
+   * Input series for single-series kinds (SMA/EMA/RSI/…). Default close.
+   * Ignored for OHLC/volume-native kinds.
+   */
+  source?: BuilderIndicatorSource
 }
 
 export type BuilderOp =
@@ -47,6 +53,22 @@ export type BuilderOp =
   | 'le'
 
 export type BarField = 'open' | 'high' | 'low' | 'close' | 'volume'
+
+/** Bar-derived series usable as indicator input. */
+export type BuilderPriceSource =
+  | 'close'
+  | 'open'
+  | 'high'
+  | 'low'
+  | 'hl2'
+  | 'hlc3'
+  | 'ohlc4'
+  | 'volume'
+
+/** Input series for single-series indicators (default close). */
+export type BuilderIndicatorSource =
+  | BuilderPriceSource
+  | { type: 'indicator'; ref: string; output?: BuilderOutputKey }
 
 /** Arithmetic between operands in if-lines (`ema - ema[1]`, `close / close[1]`). */
 export type BuilderArithOp = 'add' | 'sub' | 'mul' | 'div'
@@ -280,6 +302,9 @@ export function defaultBuilderIndicator(
     visible: overrides.visible !== false,
   }
   merged.label = overrides.label ?? defaultLabel(kind, merged)
+  const src = normalizeIndicatorSource(merged.source, kind)
+  if (src) merged.source = src
+  else delete merged.source
   return merged
 }
 
@@ -485,8 +510,22 @@ export function renameBuilderIndicatorRefs(
     return line.replace(re, to)
   }
 
+  const renameSource = (
+    source: BuilderIndicatorSource | undefined,
+  ): BuilderIndicatorSource | undefined => {
+    if (!source || typeof source === 'string') return source
+    if (source.type === 'indicator' && source.ref === from) {
+      return { ...source, ref: to }
+    }
+    return source
+  }
+
   return {
     ...spec,
+    indicators: spec.indicators.map((ind) => {
+      const source = renameSource(ind.source)
+      return source === ind.source ? ind : { ...ind, source }
+    }),
     variables: (spec.variables ?? []).map((v) => ({
       ...v,
       expr: renameIf(v.expr) ?? v.expr,

@@ -154,7 +154,11 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
                   onChange={(e) => {
                     const kind = e.target.value as BuilderIndicatorKind
                     updateIndicatorAt(index, (x) =>
-                      defaultBuilderIndicator(kind, { id: x.id, color: x.color }),
+                      defaultBuilderIndicator(kind, {
+                        id: x.id,
+                        color: x.color,
+                        source: x.source,
+                      }),
                     )
                   }}
                 >
@@ -167,6 +171,7 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
               </label>
               <IndicatorParamFields
                 ind={ind}
+                indicators={spec.indicators}
                 onChange={(next) => updateIndicatorAt(index, () => next)}
               />
               <p className="muted builder-ind-help" title={INDICATOR_META[ind.kind].help}>
@@ -231,9 +236,8 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
       />
 
       <p className="muted builder-hint">
-        If-lines: <code>ema &gt; ema[1]</code>, variáveis, funções{' '}
-        (<code>crossover</code>, <code>highest</code>, <code>change</code>, …),
-        aritmética, <code>and</code>/<code>or</code>. Erros inline; warmup NaN
+        If-lines + variáveis + funções. Fonte do indicador: close/hlc3 ou outro
+        id (EMA de RSI). Erros inline; ciclos de fonte rejeitados; warmup NaN
         não dispara.
       </p>
       <p className="muted builder-hint risk-hint">

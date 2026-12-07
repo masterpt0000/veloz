@@ -69,6 +69,8 @@ export const ADVANCED_TA_HELP = `/**
  *   then reuse \`trend\` in entry/exit if-lines. In Advanced, use JS const/let.
  * Builder functions: crossover(a,b), crossunder(a,b), highest(x,n), lowest(x,n),
  *   abs(x), min(a,b), max(a,b), change(x), rising(x,n), falling(x,n).
+ * Builder indicator source: close/open/high/low/hl2/hlc3/ohlc4/volume or
+ *   another indicator field (e.g. EMA of RSI) — dependency-ordered, no cycles.
  *
  * Builder risk/position (Parâmetros): stop % / ATR, break-even, partials,
  * close after N bars, risk % equity sizing, DCA adds, session/weekday filters

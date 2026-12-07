@@ -1,5 +1,9 @@
 import type { Bar, NormalizedIndicator } from '../../types'
-import type { BuilderIndicator } from '../builderSpec'
+import type {
+  BuilderIndicator,
+  BuilderIndicatorSource,
+} from '../builderSpec'
+import { kindSupportsSource } from '../indicatorSources'
 import * as m from './math'
 import type { NumSeries } from './math'
 import { INDICATOR_META, type BuilderOutputKey } from './meta'
@@ -18,10 +22,64 @@ function barsOHLCV(bars: Bar[]) {
   }
 }
 
+/** Resolve a source to a nullable series aligned with bars. */
+export function resolveSourceSeries(
+  bars: Bar[],
+  source: BuilderIndicatorSource | undefined,
+  deps: Record<string, SeriesPack> = {},
+): NumSeries {
+  const n = bars.length
+  if (!source || source === 'close') {
+    return bars.map((b) => b.close)
+  }
+  if (source === 'open') return bars.map((b) => b.open)
+  if (source === 'high') return bars.map((b) => b.high)
+  if (source === 'low') return bars.map((b) => b.low)
+  if (source === 'volume') return bars.map((b) => b.volume)
+  if (source === 'hl2') return bars.map((b) => (b.high + b.low) / 2)
+  if (source === 'hlc3') return bars.map((b) => (b.high + b.low + b.close) / 3)
+  if (source === 'ohlc4') {
+    return bars.map((b) => (b.open + b.high + b.low + b.close) / 4)
+  }
+  if (typeof source === 'object' && source.type === 'indicator') {
+    const pack = deps[source.ref]
+    const key = source.output ?? 'main'
+    const arr = pack?.[key] ?? pack?.main
+    if (!arr) return new Array(n).fill(null)
+    return arr.map((v) => (v == null || !Number.isFinite(v) ? null : v))
+  }
+  return bars.map((b) => b.close)
+}
+
+/** Dense numbers for math helpers; leading nulls → 0 (same pattern as dema/macd). */
+function toDense(src: NumSeries): number[] {
+  return src.map((v) => (v == null || !Number.isFinite(v) ? 0 : v))
+}
+
+/** Null out outputs while the source series is still warming up. */
+function maskLeadingNulls(out: NumSeries, src: NumSeries): NumSeries {
+  const result = out.slice()
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] != null && Number.isFinite(src[i]!)) break
+    result[i] = null
+  }
+  return result
+}
+
+function maskPack(pack: SeriesPack, src: NumSeries): SeriesPack {
+  const next: SeriesPack = { main: maskLeadingNulls(pack.main, src) }
+  for (const [k, arr] of Object.entries(pack)) {
+    if (k === 'main' || !arr) continue
+    next[k as BuilderOutputKey] = maskLeadingNulls(arr, src)
+  }
+  return next
+}
+
 /** Compute all output series for one builder indicator. */
 export function computeIndicatorPack(
   bars: Bar[],
   ind: BuilderIndicator,
+  deps: Record<string, SeriesPack> = {},
 ): SeriesPack {
   const { high, low, close, volume } = barsOHLCV(bars)
   const p = Math.max(1, Math.floor(ind.period) || 1)
@@ -33,43 +91,55 @@ export function computeIndicatorPack(
   const smooth = Math.max(1, Math.floor(ind.smooth) || 3)
   const factor = Number.isFinite(ind.factor) && ind.factor > 0 ? ind.factor : 3
 
+  const useCustom =
+    kindSupportsSource(ind.kind) &&
+    ind.source != null &&
+    ind.source !== 'close'
+  const srcSeries = useCustom
+    ? resolveSourceSeries(bars, ind.source, deps)
+    : null
+  const seriesIn = srcSeries ? toDense(srcSeries) : close
+
+  const finish = (pack: SeriesPack): SeriesPack =>
+    srcSeries ? maskPack(pack, srcSeries) : pack
+
   switch (ind.kind) {
     case 'sma':
-      return { main: m.sma(close, p) }
+      return finish({ main: m.sma(seriesIn, p) })
     case 'ema':
-      return { main: m.ema(close, p) }
+      return finish({ main: m.ema(seriesIn, p) })
     case 'wma':
-      return { main: m.wma(close, p) }
+      return finish({ main: m.wma(seriesIn, p) })
     case 'hma':
-      return { main: m.hma(close, p) }
+      return finish({ main: m.hma(seriesIn, p) })
     case 'dema':
-      return { main: m.dema(close, p) }
+      return finish({ main: m.dema(seriesIn, p) })
     case 'tema':
-      return { main: m.tema(close, p) }
+      return finish({ main: m.tema(seriesIn, p) })
     case 'rsi':
-      return { main: m.rsi(close, p) }
+      return finish({ main: m.rsi(seriesIn, p) })
     case 'macd': {
-      const pack = m.macd(close, fast, slow, signal)
-      return { main: pack.main, signal: pack.signal, hist: pack.hist }
+      const pack = m.macd(seriesIn, fast, slow, signal)
+      return finish({ main: pack.main, signal: pack.signal, hist: pack.hist })
     }
     case 'bb': {
-      const pack = m.bollinger(close, p, mult)
-      return {
+      const pack = m.bollinger(seriesIn, p, mult)
+      return finish({
         main: pack.mid,
         mid: pack.mid,
         upper: pack.upper,
         lower: pack.lower,
         percentB: pack.percentB,
         bandwidth: pack.bandwidth,
-      }
+      })
     }
     case 'stoch': {
       const pack = m.stochastic(high, low, close, p, smooth, signal)
       return { main: pack.k, k: pack.k, d: pack.d }
     }
     case 'stochrsi': {
-      const pack = m.stochRsi(close, p, p, smooth, signal)
-      return { main: pack.k, k: pack.k, d: pack.d }
+      const pack = m.stochRsi(seriesIn, p, p, smooth, signal)
+      return finish({ main: pack.k, k: pack.k, d: pack.d })
     }
     case 'atr':
       return { main: m.atr(high, low, close, p) }
@@ -126,9 +196,9 @@ export function computeIndicatorPack(
         ),
       }
     case 'roc':
-      return { main: m.roc(close, p) }
+      return finish({ main: m.roc(seriesIn, p) })
     case 'mom':
-      return { main: m.momentum(close, p) }
+      return finish({ main: m.momentum(seriesIn, p) })
     case 'aroon': {
       const pack = m.aroon(high, low, p)
       return {
@@ -140,13 +210,13 @@ export function computeIndicatorPack(
     case 'cmf':
       return { main: m.cmf(high, low, close, volume, p) }
     case 'zscore':
-      return { main: m.zscore(close, p) }
+      return finish({ main: m.zscore(seriesIn, p) })
     case 'linreg':
-      return { main: m.linregSlope(close, p) }
+      return finish({ main: m.linregSlope(seriesIn, p) })
     case 'rci':
-      return { main: m.rci(close, p) }
+      return finish({ main: m.rci(seriesIn, p) })
     default:
-      return { main: m.sma(close, p) }
+      return finish({ main: m.sma(seriesIn, p) })
   }
 }
 
