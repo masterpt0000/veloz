@@ -4,6 +4,7 @@
  *   bare `id` (= id.main), `id[n]`, `id.field[n]`, `close[n]`
  *   arithmetic on either side: `ema - ema[1] > 0`, `(close / close[1]) > 1.01`
  *   named variables: boolean primary `trend`, numeric operand `delta` / `delta[1]`
+ *   functions: crossover/crossunder/rising/falling/highest/lowest/abs/min/max/change
  */
 
 import type {
@@ -19,6 +20,11 @@ import {
   resolveFieldAlias,
   validFieldNames,
 } from './ifLineCompletions'
+import {
+  IF_LINE_FN_BY_NAME,
+  ifLineFnArityOk,
+  isIfLineFnName,
+} from './ifLineFunctions'
 
 /** Known named variable kinds for the current parse. */
 export type VarKindMap = Map<string, 'bool' | 'num'>
@@ -27,6 +33,7 @@ export type VarKindMap = Map<string, 'bool' | 'num'>
 export type IfLineNode =
   | { kind: 'atom'; cond: BuilderCondition }
   | { kind: 'boolVar'; name: string; offset?: number }
+  | { kind: 'callBool'; name: string; args: BuilderOperand[] }
   | { kind: 'group'; join: 'and' | 'or'; parts: IfLineNode[] }
 
 export type IfLineParseResult =
@@ -43,6 +50,7 @@ type Tok =
   | { t: 'num'; v: number }
   | { t: 'op'; v: BuilderOp | 'and' | 'or' | 'cross' | 'cross_below' }
   | { t: 'arith'; v: BuilderArithOp }
+  | { t: 'comma' }
   | { t: 'lp' }
   | { t: 'rp' }
 
@@ -78,6 +86,11 @@ function tokenize(src: string): Tok[] {
     }
     if (c === ')') {
       out.push({ t: 'rp' })
+      i += 1
+      continue
+    }
+    if (c === ',') {
+      out.push({ t: 'comma' })
       i += 1
       continue
     }
@@ -323,6 +336,13 @@ class Parser {
           return true
         }
       }
+      if (
+        t.t === 'id' &&
+        IF_LINE_FN_BY_NAME.get(t.v.toLowerCase())?.kind === 'bool' &&
+        this.toks[k + 1]?.t === 'lp'
+      ) {
+        return true
+      }
     }
     return false
   }
@@ -359,7 +379,57 @@ class Parser {
     return { name: body, offset }
   }
 
-  /** Boolean primary: `(expr)`, named bool var, or a comparison (arith may use its own parens). */
+  private peekFnCall(kind: 'bool' | 'num'): string | null {
+    const t = this.peek()
+    if (!t || t.t !== 'id') return null
+    if (this.toks[this.i + 1]?.t !== 'lp') return null
+    const spec = IF_LINE_FN_BY_NAME.get(t.v.toLowerCase())
+    if (!spec || spec.kind !== kind) return null
+    return spec.name
+  }
+
+  private parseCallArgs(): BuilderOperand[] {
+    const args: BuilderOperand[] = []
+    if (this.peek()?.t === 'rp') return args
+    args.push(this.parseArith())
+    while (this.peek()?.t === 'comma') {
+      this.take()
+      args.push(this.parseArith())
+    }
+    return args
+  }
+
+  private parseFnCall(kind: 'bool' | 'num'): { name: string; args: BuilderOperand[] } {
+    const nameTok = this.take()
+    if (!nameTok || nameTok.t !== 'id') {
+      throw new ParseError('Esperava nome de função')
+    }
+    const spec = IF_LINE_FN_BY_NAME.get(nameTok.v.toLowerCase())
+    if (!spec || spec.kind !== kind) {
+      throw new ParseError(`Função desconhecida «${nameTok.v}»`)
+    }
+    if (this.peek()?.t !== 'lp') {
+      throw new ParseError(`Esperava «(» após ${spec.name}`)
+    }
+    this.take()
+    const args = this.parseCallArgs()
+    if (this.peek()?.t !== 'rp') {
+      throw new ParseError(`Parêntese «)» em falta em ${spec.name}(…)`)
+    }
+    this.take()
+    if (!ifLineFnArityOk(spec, args.length)) {
+      const ar =
+        typeof spec.arity === 'number'
+          ? String(spec.arity)
+          : `${spec.arity.min}–${spec.arity.max}`
+      throw new ParseError(
+        `${spec.name}(…) espera ${ar} argumento(s), recebeu ${args.length}`,
+      )
+    }
+    return { name: spec.name, args }
+  }
+
+  /** Boolean primary: `(expr)`, named bool var, bool fn call, or a comparison. */
   private parsePrimary(): IfLineNode {
     if (this.peek()?.t === 'lp' && this.parenIsBooleanGroup()) {
       this.take()
@@ -369,6 +439,10 @@ class Parser {
       }
       this.take()
       return inner
+    }
+    if (this.peekFnCall('bool')) {
+      const call = this.parseFnCall('bool')
+      return { kind: 'callBool', name: call.name, args: call.args }
     }
     const bv = this.peekBoolVarPrimary()
     if (bv) {
@@ -430,8 +504,12 @@ class Parser {
     return left
   }
 
-  /** Factor: parenthesized arith or a leaf operand (id / id[n] / number). */
+  /** Factor: num fn call, parenthesized arith, or leaf operand. */
   private parseFactor(): BuilderOperand {
+    if (this.peekFnCall('num')) {
+      const call = this.parseFnCall('num')
+      return { type: 'call', name: call.name, args: call.args }
+    }
     if (this.peek()?.t === 'lp') {
       this.take()
       const inner = this.parseArith()
@@ -443,6 +521,10 @@ class Parser {
     }
     const tok = this.take()
     if (!tok) throw new ParseError('Expressão vazia')
+    // Bare function name without "(" is an error
+    if (tok.t === 'id' && isIfLineFnName(tok.v)) {
+      throw new ParseError(`Função «${tok.v}» requer argumentos: ${tok.v}(…)`)
+    }
     return parseAtomOperand(tok, this.byId, this.byVar)
   }
 }
@@ -559,7 +641,7 @@ export function ifLineToFlatConditions(node: IfLineNode): {
   if (node.kind === 'atom') {
     return { join: 'and', parts: [node.cond] }
   }
-  if (node.kind !== 'group') return null
+  if (node.kind !== 'group') return null // boolVar / callBool not flattened
   if (node.parts.every((p) => p.kind === 'atom')) {
     return {
       join: node.join,

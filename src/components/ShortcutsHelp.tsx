@@ -90,15 +90,16 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             autocompletar campos (ex. <code>bb.lower</code>, <code>macd.hist</code>).
             Lookbacks: <code>id[1]</code> / <code>id.field[1]</code> /{' '}
             <code>close[1]</code>; bare <code>id</code> = <code>id.main</code>.
-            Variáveis: <code>trend = ema &gt; ema[1]</code> reutilizáveis em
-            entrada/saída. Aritmética: <code>ema - ema[1] &gt; 0</code>.{' '}
-            <code>and</code>/<code>or</code> e parênteses. Em Avançado: use{' '}
-            <code>const</code>/<code>let</code> em JS e <code>ta.</code> helpers
-            (ex. <code>ta.atr(h,l,c,14)</code>). Builder (Parâmetros): saídas
-            ricas (ATR/BE/parciais/N barras), risco % equity, DCA e sessão/dias —
-            marcadores SL/ATR/BE/P1/NB/DCA no gráfico. Use{' '}
-            <strong>Otimizar parâmetros</strong> no gráfico para grelhas (máx.
-            400 combos; cuidado com overfitting).
+            Variáveis: <code>trend = ema &gt; ema[1]</code>. Funções:{' '}
+            <code>crossover</code>/<code>crossunder</code>,{' '}
+            <code>highest</code>/<code>lowest</code>, <code>abs</code>/
+            <code>min</code>/<code>max</code>, <code>change</code>,{' '}
+            <code>rising</code>/<code>falling</code>. Aritmética:{' '}
+            <code>ema - ema[1] &gt; 0</code>. Em Avançado: JS{' '}
+            <code>const</code>/<code>let</code> e <code>ta.</code> helpers.
+            Builder (Parâmetros): saídas ricas, risco %, DCA, sessão — marcadores
+            SL/ATR/BE/P1/NB/DCA. Use <strong>Otimizar parâmetros</strong> no
+            gráfico para grelhas (máx. 400 combos; cuidado com overfitting).
           </p>
         </div>
       </div>
