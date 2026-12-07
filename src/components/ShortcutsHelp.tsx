@@ -96,7 +96,9 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             <code>const</code>/<code>let</code> em JS e <code>ta.</code> helpers
             (ex. <code>ta.atr(h,l,c,14)</code>). Builder (Parâmetros): saídas
             ricas (ATR/BE/parciais/N barras), risco % equity, DCA e sessão/dias —
-            marcadores SL/ATR/BE/P1/NB/DCA no gráfico.
+            marcadores SL/ATR/BE/P1/NB/DCA no gráfico. Use{' '}
+            <strong>Otimizar parâmetros</strong> no gráfico para grelhas (máx.
+            400 combos; cuidado com overfitting).
           </p>
         </div>
       </div>

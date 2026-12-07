@@ -1124,6 +1124,127 @@ html[data-theme='dark'] .indicator-chip-value {
   margin: 0 2px 4px;
 }
 
+.results-column {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.optimize-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel, #fff) 92%, transparent);
+  padding: 8px 10px;
+}
+
+.optimize-toggle {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.optimize-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.optimize-axes-actions,
+.optimize-run-row,
+.optimize-results-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.optimize-axis-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.optimize-axis-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.optimize-overcap {
+  color: #b45309;
+  border-color: #f59e0b;
+}
+
+.optimize-progress {
+  position: relative;
+  height: 22px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--line) 55%, transparent);
+  overflow: hidden;
+  font-size: 0.75rem;
+}
+
+.optimize-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent, #0f766e) 55%, transparent);
+}
+
+.optimize-progress span {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.optimize-table-wrap {
+  overflow: auto;
+  max-height: 280px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.optimize-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.optimize-table th,
+.optimize-table td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.optimize-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel, #fff);
+  z-index: 1;
+}
+
+.optimize-results h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+@media (max-width: 900px) {
+  .results-column {
+    width: 100%;
+  }
+}
+
 @media (max-width: 720px) {
   .params-risk-exits .simple-field.narrow,
   .params-partial-row .simple-field.narrow {

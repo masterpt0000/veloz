@@ -10,6 +10,7 @@ import { CandleDownloadPanel } from './components/CandleDownloadPanel'
 import { ChartPane } from './components/ChartPane'
 import { IndicatorLegend } from './components/IndicatorLegend'
 import { LayoutPresetSelect } from './components/LayoutPresetSelect'
+import { OptimizePanel } from './components/OptimizePanel'
 import { ResultsPanel } from './components/ResultsPanel'
 import { RciDcaPanel } from './components/RciDcaPanel'
 import { RunHistoryPanel } from './components/RunHistoryPanel'
@@ -926,13 +927,23 @@ export default function App() {
           />
         </section>
 
-        <ResultsPanel
-          result={result}
-          error={error}
-          running={running}
-          initialCapital={INITIAL_CAPITAL}
-          theme={theme}
-        />
+        <div className="results-column">
+          {isBuilder && (
+            <OptimizePanel
+              spec={builderSpec}
+              bars={bars}
+              initialCapital={INITIAL_CAPITAL}
+              onApplySpec={handleBuilderSpecChange}
+            />
+          )}
+          <ResultsPanel
+            result={result}
+            error={error}
+            running={running}
+            initialCapital={INITIAL_CAPITAL}
+            theme={theme}
+          />
+        </div>
       </main>
     </div>
   )
