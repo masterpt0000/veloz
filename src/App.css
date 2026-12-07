@@ -474,6 +474,34 @@ html[data-theme='dark'] .api-alert-banner.danger {
   opacity: 0.85;
 }
 
+.builder-var-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.builder-var-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 10px;
+}
+
+.builder-var-expr {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .builder-var-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 .ifline-ac {
   position: relative;
   flex: 1 1 100%;

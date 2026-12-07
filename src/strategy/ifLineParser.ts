@@ -3,6 +3,7 @@
  * AND binds tighter than OR. Supports:
  *   bare `id` (= id.main), `id[n]`, `id.field[n]`, `close[n]`
  *   arithmetic on either side: `ema - ema[1] > 0`, `(close / close[1]) > 1.01`
+ *   named variables: boolean primary `trend`, numeric operand `delta` / `delta[1]`
  */
 
 import type {
@@ -12,19 +13,29 @@ import type {
   BuilderIndicator,
   BuilderOperand,
   BuilderOp,
+  BuilderVariable,
 } from './builderSpec'
 import {
   resolveFieldAlias,
   validFieldNames,
 } from './ifLineCompletions'
 
+/** Known named variable kinds for the current parse. */
+export type VarKindMap = Map<string, 'bool' | 'num'>
+
 /** Recursive boolean tree used only for if-line evaluation (not the flat UI expr). */
 export type IfLineNode =
   | { kind: 'atom'; cond: BuilderCondition }
+  | { kind: 'boolVar'; name: string; offset?: number }
   | { kind: 'group'; join: 'and' | 'or'; parts: IfLineNode[] }
 
 export type IfLineParseResult =
   | { ok: true; tree: IfLineNode }
+  | { ok: false; error: string }
+
+export type VariableExprParseResult =
+  | { ok: true; kind: 'bool'; tree: IfLineNode }
+  | { ok: true; kind: 'num'; operand: BuilderOperand }
   | { ok: false; error: string }
 
 type Tok =
@@ -149,6 +160,7 @@ function tokenize(src: string): Tok[] {
 function parseAtomOperand(
   tok: Tok,
   byId: Map<string, BuilderIndicator>,
+  byVar: VarKindMap,
 ): BuilderOperand {
   if (tok.t === 'num') return { type: 'constant', value: tok.v }
   if (tok.t !== 'id') {
@@ -182,10 +194,23 @@ function parseAtomOperand(
   const ref = dot >= 0 ? body.slice(0, dot) : body
   const outRaw = dot >= 0 ? body.slice(dot + 1) : undefined
 
+  // Numeric named variable (no field suffix)
+  if (outRaw == null && byVar.get(ref) === 'num') {
+    return withOff({ type: 'var' as const, name: ref })
+  }
+  if (outRaw == null && byVar.get(ref) === 'bool') {
+    throw new ParseError(
+      `Variável booleana «${ref}» não pode ser usada em aritmética — use-a sozinha (ex. «${ref} and …»)`,
+    )
+  }
+
   if (!byId.has(ref)) {
     const known = [...byId.keys()].slice(0, 12).join(', ')
+    const vars = [...byVar.keys()].slice(0, 8).join(', ')
     throw new ParseError(
-      `Indicador desconhecido «${ref}». Ids na estratégia: ${known || '(nenhum)'}`,
+      `Indicador/variável desconhecido «${ref}». Ids: ${known || '(nenhum)'}${
+        vars ? `; vars: ${vars}` : ''
+      }`,
     )
   }
   const ind = byId.get(ref)!
@@ -206,10 +231,25 @@ class Parser {
   private i = 0
   private readonly toks: Tok[]
   private readonly byId: Map<string, BuilderIndicator>
+  private readonly byVar: VarKindMap
 
-  constructor(toks: Tok[], byId: Map<string, BuilderIndicator>) {
+  constructor(
+    toks: Tok[],
+    byId: Map<string, BuilderIndicator>,
+    byVar: VarKindMap = new Map(),
+  ) {
     this.toks = toks
     this.byId = byId
+    this.byVar = byVar
+  }
+
+  atEnd(): boolean {
+    return this.i >= this.toks.length
+  }
+
+  /** Public for numeric-only variable RHS. */
+  parseArithPublic(): BuilderOperand {
+    return this.parseArith()
   }
 
   parse(): IfLineNode {
@@ -287,7 +327,39 @@ class Parser {
     return false
   }
 
-  /** Boolean primary: `(expr)` or a comparison (arith may use its own parens). */
+  /** True when next token is a bare bool-var id used as a boolean primary. */
+  private peekBoolVarPrimary(): { name: string; offset: number } | null {
+    const t = this.peek()
+    if (!t || t.t !== 'id') return null
+    let body = t.v
+    let offset = 0
+    const lb = body.match(/^(.*)\[(\d+)\]$/)
+    if (lb) {
+      body = lb[1]
+      offset = Number(lb[2])
+    }
+    if (body.includes('.')) return null
+    if (this.byVar.get(body) !== 'bool') return null
+    const next = this.toks[this.i + 1]
+    // If followed by compare/arith/cross, it's not a boolean primary
+    if (next?.t === 'arith') return null
+    if (next?.t === 'op') {
+      const v = next.v
+      if (
+        v === 'gt' ||
+        v === 'lt' ||
+        v === 'ge' ||
+        v === 'le' ||
+        v === 'cross' ||
+        v === 'cross_below'
+      ) {
+        return null
+      }
+    }
+    return { name: body, offset }
+  }
+
+  /** Boolean primary: `(expr)`, named bool var, or a comparison (arith may use its own parens). */
   private parsePrimary(): IfLineNode {
     if (this.peek()?.t === 'lp' && this.parenIsBooleanGroup()) {
       this.take()
@@ -297,6 +369,13 @@ class Parser {
       }
       this.take()
       return inner
+    }
+    const bv = this.peekBoolVarPrimary()
+    if (bv) {
+      this.take()
+      return bv.offset > 0
+        ? { kind: 'boolVar', name: bv.name, offset: bv.offset }
+        : { kind: 'boolVar', name: bv.name }
     }
     return this.parseComparison()
   }
@@ -364,7 +443,7 @@ class Parser {
     }
     const tok = this.take()
     if (!tok) throw new ParseError('Expressão vazia')
-    return parseAtomOperand(tok, this.byId)
+    return parseAtomOperand(tok, this.byId, this.byVar)
   }
 }
 
@@ -372,6 +451,7 @@ class Parser {
 export function parseIfLineDetailed(
   line: string,
   indicators: BuilderIndicator[],
+  byVar: VarKindMap = new Map(),
 ): IfLineParseResult {
   const src = line.trim()
   if (!src) return { ok: false, error: 'If-line vazia' }
@@ -379,7 +459,7 @@ export function parseIfLineDetailed(
     const toks = tokenize(src)
     if (!toks.length) return { ok: false, error: 'If-line vazia' }
     const byId = new Map(indicators.map((i) => [i.id, i]))
-    const tree = new Parser(toks, byId).parse()
+    const tree = new Parser(toks, byId, byVar).parse()
     return { ok: true, tree }
   } catch (err) {
     const msg =
@@ -392,9 +472,83 @@ export function parseIfLineDetailed(
 export function parseIfLine(
   line: string,
   indicators: BuilderIndicator[],
+  byVar: VarKindMap = new Map(),
 ): IfLineNode | null {
-  const r = parseIfLineDetailed(line, indicators)
+  const r = parseIfLineDetailed(line, indicators, byVar)
   return r.ok ? r.tree : null
+}
+
+/**
+ * Parse a variable RHS: boolean comparison tree, or pure numeric/arith operand.
+ * `knownVars` are other variables already classified (for nested refs).
+ */
+export function parseVariableExpr(
+  expr: string,
+  indicators: BuilderIndicator[],
+  knownVars: VarKindMap = new Map(),
+): VariableExprParseResult {
+  const src = expr.trim()
+  if (!src) return { ok: false, error: 'Expressão de variável vazia' }
+  try {
+    const toks = tokenize(src)
+    if (!toks.length) return { ok: false, error: 'Expressão de variável vazia' }
+    const byId = new Map(indicators.map((i) => [i.id, i]))
+
+    // Prefer boolean if it fully parses as a comparison/and/or tree
+    try {
+      const boolTree = new Parser(toks, byId, knownVars).parse()
+      return { ok: true, kind: 'bool', tree: boolTree }
+    } catch {
+      /* try numeric */
+    }
+
+    const numParser = new Parser(toks, byId, knownVars)
+    const operand = numParser.parseArithPublic()
+    if (!numParser.atEnd()) {
+      return {
+        ok: false,
+        error: 'Expressão de variável incompleta ou tokens a mais',
+      }
+    }
+    return { ok: true, kind: 'num', operand }
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : 'Erro a interpretar a variável'
+    return { ok: false, error: msg }
+  }
+}
+
+/** Classify and parse all variables in dependency order. */
+export function compileVariables(
+  variables: BuilderVariable[],
+  indicators: BuilderIndicator[],
+  order: string[],
+): {
+  kinds: VarKindMap
+  bools: Map<string, IfLineNode>
+  nums: Map<string, BuilderOperand>
+} {
+  const kinds: VarKindMap = new Map()
+  const bools = new Map<string, IfLineNode>()
+  const nums = new Map<string, BuilderOperand>()
+  const byName = new Map(variables.map((v) => [v.name, v]))
+
+  for (const name of order) {
+    const v = byName.get(name)
+    if (!v) continue
+    const parsed = parseVariableExpr(v.expr, indicators, kinds)
+    if (!parsed.ok) {
+      throw new Error(`Variável «${name}»: ${parsed.error}`)
+    }
+    if (parsed.kind === 'bool') {
+      kinds.set(name, 'bool')
+      bools.set(name, parsed.tree)
+    } else {
+      kinds.set(name, 'num')
+      nums.set(name, parsed.operand)
+    }
+  }
+  return { kinds, bools, nums }
 }
 
 /** Flatten a single-atom group for debugging / simple cases. */
@@ -405,6 +559,7 @@ export function ifLineToFlatConditions(node: IfLineNode): {
   if (node.kind === 'atom') {
     return { join: 'and', parts: [node.cond] }
   }
+  if (node.kind !== 'group') return null
   if (node.parts.every((p) => p.kind === 'atom')) {
     return {
       join: node.join,

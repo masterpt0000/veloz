@@ -12,6 +12,7 @@ import {
   type BuilderIndicatorKind,
   type BuilderOutputKey,
 } from './indicators/meta'
+import { normalizeVariables } from './builderVariables'
 
 export type { BuilderIndicatorKind, BuilderOutputKey }
 export { BUILDER_KIND_LABELS, BUILDER_INDICATOR_KINDS, INDICATOR_META }
@@ -67,6 +68,18 @@ export type BuilderOperand =
       left: BuilderOperand
       right: BuilderOperand
     }
+  | {
+      type: 'var'
+      name: string
+      /** Bars back on a numeric variable. */
+      offset?: number
+    }
+
+/** Named expression reusable in entry/exit if-lines (`trend = ema > ema[1]`). */
+export interface BuilderVariable {
+  name: string
+  expr: string
+}
 
 export interface BuilderCondition {
   left: BuilderOperand
@@ -184,6 +197,8 @@ export interface VelozBuilderSpec {
   version: 1
   name: string
   indicators: BuilderIndicator[]
+  /** Named expressions shared by entry/exit if-lines (default []). */
+  variables?: BuilderVariable[]
   rules: BuilderRules
   risk: BuilderRisk
   position: BuilderPosition
@@ -283,6 +298,7 @@ export function defaultBuilderSpec(name = 'Nova estratégia (builder)'): VelozBu
     version: 1,
     name,
     indicators: [emaFast, emaSlow, rsi],
+    variables: [],
     rules: {
       long: {
         join: 'and',
@@ -345,6 +361,7 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
     name:
       typeof o.name === 'string' && o.name.trim() ? o.name : base.name,
     indicators,
+    variables: normalizeVariables(o.variables, indicators),
     rules: {
       long: normalizeExpr(rules.long),
       short: normalizeExpr(rules.short),
@@ -437,7 +454,8 @@ export function renameBuilderIndicatorRefs(
         right: renameOperand(op.right),
       }
     }
-    return op.type === 'indicator' && op.ref === from ? { ...op, ref: to } : op
+    if (op.type === 'indicator' && op.ref === from) return { ...op, ref: to }
+    return op
   }
 
   const renameExpr = (expr: BuilderExpr | null): BuilderExpr | null => {
@@ -461,6 +479,10 @@ export function renameBuilderIndicatorRefs(
 
   return {
     ...spec,
+    variables: (spec.variables ?? []).map((v) => ({
+      ...v,
+      expr: renameIf(v.expr) ?? v.expr,
+    })),
     rules: {
       long: renameExpr(spec.rules.long),
       short: renameExpr(spec.rules.short),

@@ -65,6 +65,8 @@ export const ADVANCED_TA_HELP = `/**
  *
  * Builder if-lines (not Advanced JS) also support bare ids + [n]:
  *   ema > ema[1] | ema - ema[1] > 0 | close > close[1] | id.field[1]
+ * Builder named variables (Variáveis section): trend = ema > ema[1]
+ *   then reuse \`trend\` in entry/exit if-lines. In Advanced, use JS const/let.
  *
  * Builder risk/position (Parâmetros): stop % / ATR, break-even, partials,
  * close after N bars, risk % equity sizing, DCA adds, session/weekday filters

@@ -10,7 +10,11 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { BuilderIndicator } from '../strategy/builderSpec'
+import type {
+  BuilderIndicator,
+  BuilderVariable,
+} from '../strategy/builderSpec'
+import { orderVariables } from '../strategy/builderVariables'
 import {
   analyzeIfLineCompletion,
   applyCompletion,
@@ -18,12 +22,21 @@ import {
   type FieldSuggestion,
   type IdentSuggestion,
 } from '../strategy/ifLineCompletions'
-import { parseIfLineDetailed } from '../strategy/ifLineParser'
+import {
+  compileVariables,
+  parseIfLineDetailed,
+  parseVariableExpr,
+  type VarKindMap,
+} from '../strategy/ifLineParser'
 
 interface IfLineAutocompleteProps {
   value: string | null
   onChange: (next: string | null) => void
   indicators: BuilderIndicator[]
+  /** Named variables available in this expression. */
+  variables?: BuilderVariable[]
+  /** When editing a variable RHS, validate as bool or numeric expr. */
+  mode?: 'condition' | 'variable-rhs'
   label?: string
   placeholder?: string
 }
@@ -32,10 +45,25 @@ function isField(item: FieldSuggestion | IdentSuggestion): item is FieldSuggesti
   return 'outputKey' in item
 }
 
+function kindsFor(
+  variables: BuilderVariable[],
+  indicators: BuilderIndicator[],
+): VarKindMap {
+  const ordered = orderVariables(variables, indicators)
+  if (!ordered.ok) return new Map()
+  try {
+    return compileVariables(variables, indicators, ordered.order).kinds
+  } catch {
+    return new Map()
+  }
+}
+
 export function IfLineAutocomplete({
   value,
   onChange,
   indicators,
+  variables = [],
+  mode = 'condition',
   label = 'If-line (opcional, estilo backtest)',
   placeholder = 'ex.: ema > ema[1] and close > close[1]',
 }: IfLineAutocompleteProps) {
@@ -64,10 +92,31 @@ export function IfLineAutocomplete({
         setParseError(null)
         return
       }
-      const r = parseIfLineDetailed(trimmed, indicators)
+      const ordered = orderVariables(variables, indicators)
+      if (!ordered.ok) {
+        setParseError(ordered.error)
+        return
+      }
+      if (mode === 'variable-rhs') {
+        const known = kindsFor(
+          variables.filter((v) => v.expr.trim() && v.name.trim()),
+          indicators,
+        )
+        const r = parseVariableExpr(trimmed, indicators, known)
+        setParseError(r.ok ? null : r.error)
+        return
+      }
+      let byVar: VarKindMap = new Map()
+      try {
+        byVar = compileVariables(variables, indicators, ordered.order).kinds
+      } catch (err) {
+        setParseError(err instanceof Error ? err.message : 'Erro nas variáveis')
+        return
+      }
+      const r = parseIfLineDetailed(trimmed, indicators, byVar)
       setParseError(r.ok ? null : r.error)
     },
-    [indicators],
+    [indicators, variables, mode],
   )
 
   useEffect(() => {
@@ -76,12 +125,13 @@ export function IfLineAutocomplete({
 
   const refresh = useCallback(
     (text: string, caret: number) => {
-      const next = analyzeIfLineCompletion(text, caret, indicators)
+      const names = variables.map((v) => v.name).filter(Boolean)
+      const next = analyzeIfLineCompletion(text, caret, indicators, names)
       setCtx(next)
       setOpen(!!next && next.items.length > 0)
       setActive(0)
     },
-    [indicators],
+    [indicators, variables],
   )
 
   // Recompute when indicator list changes while focused

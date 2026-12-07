@@ -18,7 +18,7 @@ export interface FieldSuggestion {
 export interface IdentSuggestion {
   insert: string
   description: string
-  kind: 'builtin' | 'indicator'
+  kind: 'builtin' | 'indicator' | 'variable'
 }
 
 /** Built-in bar series available in if-lines. */
@@ -205,6 +205,7 @@ export function analyzeIfLineCompletion(
   text: string,
   cursor: number,
   indicators: BuilderIndicator[],
+  variableNames: string[] = [],
 ): CompletionContext | null {
   const end = Math.max(0, Math.min(cursor, text.length))
   // Walk back over identifier chars
@@ -259,6 +260,11 @@ export function analyzeIfLineCompletion(
       insert: ind.id,
       description: `${INDICATOR_META[ind.kind].label} · ${ind.label}`,
       kind: 'indicator' as const,
+    })),
+    ...variableNames.map((name) => ({
+      insert: name,
+      description: `Variável · ${name}`,
+      kind: 'variable' as const,
     })),
   ]
   const q = token.toLowerCase()
