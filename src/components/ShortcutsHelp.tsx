@@ -95,7 +95,9 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             Fonte do indicador: close/hlc3/volume ou outro id (ex. EMA de RSI).
             Em Avançado: JS <code>const</code>/<code>let</code> e{' '}
             <code>ta.</code>. Builder: saídas ricas, risco %, DCA, sessão,
-            otimizar parâmetros (máx. 400 combos).
+            otimizar parâmetros (máx. 400 combos). No Histórico: selecione runs
+            para <strong>Comparar</strong> (métricas + equity) e exporte CSV de
+            trades/resumo.
           </p>
         </div>
       </div>
