@@ -1131,6 +1131,122 @@ html[data-theme='dark'] .indicator-chip-value {
   min-width: 0;
 }
 
+.condition-debug-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel, #fff) 92%, transparent);
+  padding: 8px 10px 10px;
+  max-height: 320px;
+  overflow: auto;
+}
+
+.condition-debug-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.condition-debug-head h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.condition-debug-rules {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.condition-debug-rule {
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.condition-debug-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 0.8rem;
+}
+
+.condition-debug-leaf {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 0.75rem;
+  margin: 2px 0;
+}
+
+.condition-debug-leaf code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.72rem;
+}
+
+.condition-debug-empty {
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.condition-debug-session.warn {
+  margin: 0 0 6px;
+  font-size: 0.78rem;
+  color: #b45309;
+}
+
+.condition-debug-why {
+  margin-top: 8px;
+}
+
+.condition-debug-why h4 {
+  margin: 0 0 4px;
+  font-size: 0.82rem;
+}
+
+.condition-debug-why ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.75rem;
+  color: var(--ink-soft);
+}
+
+.bool-badge {
+  flex: 0 0 auto;
+  display: inline-block;
+  min-width: 2.6rem;
+  text-align: center;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.bool-badge.yes {
+  color: #047857;
+  background: color-mix(in srgb, #10b981 18%, transparent);
+  border-color: #34d399;
+}
+
+.bool-badge.no {
+  color: #b91c1c;
+  background: color-mix(in srgb, #ef4444 16%, transparent);
+  border-color: #f87171;
+}
+
+.bool-badge.na {
+  color: var(--muted);
+}
+
 .results-head-actions {
   display: flex;
   flex-wrap: wrap;

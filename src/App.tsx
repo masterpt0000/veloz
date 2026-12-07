@@ -11,6 +11,7 @@ import { ChartPane } from './components/ChartPane'
 import { IndicatorLegend } from './components/IndicatorLegend'
 import { LayoutPresetSelect } from './components/LayoutPresetSelect'
 import { CompareRunsPanel } from './components/CompareRunsPanel'
+import { ConditionDebugPanel } from './components/ConditionDebugPanel'
 import { OptimizePanel } from './components/OptimizePanel'
 import { ResultsPanel } from './components/ResultsPanel'
 import { RciDcaPanel } from './components/RciDcaPanel'
@@ -41,6 +42,10 @@ import {
   generateMarketData,
 } from './data/generateMarketData'
 import { runBacktest } from './strategy/runBacktest'
+import {
+  explainBuilderAtBar,
+  type ConditionDebugReport,
+} from './strategy/builderEngine'
 import {
   defaultBuilderSpec,
   type VelozBuilderSpec,
@@ -218,6 +223,11 @@ export default function App() {
     Record<string, boolean>
   >({})
   const [crosshair, setCrosshair] = useState<CrosshairSnapshot | null>(null)
+  const [conditionDebug, setConditionDebug] =
+    useState<ConditionDebugReport | null>(null)
+  const [conditionDebugError, setConditionDebugError] = useState<string | null>(
+    null,
+  )
   const runningRef = useRef(false)
   const runGenRef = useRef(0)
 
@@ -606,6 +616,28 @@ export default function App() {
   const isBuiltinRci = active.engine === 'rci_dca'
   const isBuilder = active.engine === 'builder'
 
+  useEffect(() => {
+    if (!isBuilder || !crosshair || !bars.length) {
+      setConditionDebug(null)
+      setConditionDebugError(null)
+      return
+    }
+    const idx = bars.findIndex((b) => b.time === crosshair.time)
+    if (idx < 0) {
+      setConditionDebug(null)
+      return
+    }
+    try {
+      setConditionDebug(explainBuilderAtBar(bars, builderSpec, idx))
+      setConditionDebugError(null)
+    } catch (err) {
+      setConditionDebug(null)
+      setConditionDebugError(
+        err instanceof Error ? err.message : String(err),
+      )
+    }
+  }, [isBuilder, crosshair, bars, builderSpec])
+
   function toggleIndicator(id: string) {
     setIndicatorVisibility((prev) => ({
       ...prev,
@@ -945,13 +977,19 @@ export default function App() {
 
         <div className="results-column">
           {isBuilder && (
-            <OptimizePanel
-              spec={builderSpec}
-              bars={bars}
-              initialCapital={INITIAL_CAPITAL}
-              chartTimeframe={timeframe}
-              onApplySpec={handleBuilderSpecChange}
-            />
+            <>
+              <ConditionDebugPanel
+                report={conditionDebug}
+                error={conditionDebugError}
+              />
+              <OptimizePanel
+                spec={builderSpec}
+                bars={bars}
+                initialCapital={INITIAL_CAPITAL}
+                chartTimeframe={timeframe}
+                onApplySpec={handleBuilderSpecChange}
+              />
+            </>
           )}
           <ResultsPanel
             result={result}

@@ -98,7 +98,9 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             saídas ricas, risco %, DCA, sessão, otimizar parâmetros (máx. 400
             combos). No Histórico: selecione runs para{' '}
             <strong>Comparar</strong> (métricas + equity) e exporte CSV de
-            trades/resumo.
+            trades/resumo. No gráfico builder: painel{' '}
+            <strong>Condições no bar</strong> (true/false no crosshair) e
+            «Porquê sem entrada?».
           </p>
         </div>
       </div>
