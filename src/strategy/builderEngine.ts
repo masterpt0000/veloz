@@ -31,6 +31,7 @@ import {
   parseIfLineDetailed,
   type IfLineNode,
 } from './ifLineParser'
+import { allowsSessionEntry, sanitizeTimeZone } from './sessionFilter'
 
 type SeriesMap = Record<string, SeriesPack>
 
@@ -239,18 +240,24 @@ function resolveRule(
 
 type OpenPos = {
   side: 'long' | 'short'
+  /** Average entry price (updates on DCA). */
   entry: number
+  lastEntryPrice: number
   entryTime: number
   entryIdx: number
   best: number
-  /** Remaining fraction of original size (1 = full). */
-  size: number
-  /** Capital frozen at entry (all-in model). */
-  entryCapital: number
-  /** Realized PnL from partial exits while trade is open. */
-  realizedPnl: number
-  /** Absolute ATR stop price locked at entry, or null. */
+  /** Open quantity in shares. */
+  qty: number
+  /** Cost basis (quote currency) of open qty. */
+  cost: number
+  /** First-fill notional (unit size for DCA sizing). */
+  baseNotional: number
+  /** Fills used including initial (1 + DCA adds). */
+  entriesUsed: number
+  /** Remaining fraction of *initial* unit size (partials). */
+  initialRemaining: number
   atrStop: number | null
+  atrDist: number | null
   breakEvenArmed: boolean
   partialTaken: boolean[]
 }
@@ -309,69 +316,158 @@ export function runBuilderSpec(
   const partialLevels: BuilderPartialExit[] = spec.risk.partialExits
   const closeAfterBars = spec.risk.closeAfterBars
 
-  const atrSeries =
-    atrMult > 0
-      ? computeAtr(barsArr.high, barsArr.low, barsArr.close, atrPeriod)
-      : null
+  const posCfg = spec.position
+  const riskPct = posCfg.riskPctOfEquity / 100
+  const maxPosPct = posCfg.maxPositionPct / 100
+  const dcaMaxAdds = posCfg.dcaMaxAdds
+  const dcaStep = posCfg.dcaStepPct / 100
+  const dcaMult = posCfg.dcaSizeMult
+  const sessionTz = sanitizeTimeZone(posCfg.timezone)
+  const sessionOpts = {
+    timezone: sessionTz,
+    weekdays: posCfg.weekdays,
+    sessionEnabled: posCfg.sessionEnabled,
+    sessionStartMin: posCfg.sessionStartMin,
+    sessionEndMin: posCfg.sessionEndMin,
+  }
+
+  const needAtr = atrMult > 0 || riskPct > 0
+  const atrSeries = needAtr
+    ? computeAtr(barsArr.high, barsArr.low, barsArr.close, atrPeriod)
+    : null
 
   let pos: OpenPos | null = null
-  let capital = initialCapital
+  let cash = initialCapital
   const trades: Trade[] = []
   const signals: Signal[] = []
   const equityRaw = new Float64Array(n)
 
-  const pnlRet = (side: 'long' | 'short', entry: number, exitPx: number) =>
-    side === 'long' ? (exitPx - entry) / entry : (entry - exitPx) / entry
+  const stopDistFrac = (entry: number, i: number): number | null => {
+    const dists: number[] = []
+    if (slR > 0) dists.push(slR)
+    if (atrMult > 0 && atrSeries) {
+      const av = atrSeries[i]
+      if (av != null && Number.isFinite(av) && av > 0 && entry > 0) {
+        dists.push((atrMult * av) / entry)
+      }
+    }
+    if (!dists.length) return null
+    return Math.min(...dists)
+  }
+
+  const dcaWeightSum = (): number => {
+    if (dcaMaxAdds <= 0) return 1
+    let w = 1
+    let total = 1
+    for (let k = 0; k < dcaMaxAdds; k++) {
+      w *= dcaMult
+      total += w
+    }
+    return total
+  }
+
+  const sizeFraction = (entry: number, i: number): number => {
+    let frac = 1
+    if (riskPct > 0) {
+      const dist = stopDistFrac(entry, i)
+      if (dist != null && dist > 1e-9) {
+        frac = riskPct / dist
+      }
+    } else if (dcaMaxAdds > 0) {
+      // Reserve equity for planned DCA adds when all-in.
+      frac = 1 / dcaWeightSum()
+    }
+    return Math.min(maxPosPct, Math.max(0, frac))
+  }
+
+  const markEquity = (price: number): number => {
+    if (!pos) return cash
+    if (pos.side === 'long') return cash + pos.qty * price
+    // Short: mark liability vs cost basis
+    return cash + pos.cost + pos.qty * (pos.entry - price)
+  }
 
   const openPos = (
     side: 'long' | 'short',
     entry: number,
     entryTime: number,
     entryIdx: number,
-  ): OpenPos => {
+  ): OpenPos | null => {
+    if (entry <= 0 || cash <= 0) return null
+    const frac = sizeFraction(entry, entryIdx)
+    const notional = Math.min(cash, cash * frac)
+    if (notional <= 0) return null
+    const qty = notional / entry
+    cash -= notional
+    let atrDist: number | null = null
     let atrStop: number | null = null
     if (atrSeries && atrMult > 0) {
       const av = atrSeries[entryIdx]
       if (av != null && Number.isFinite(av) && av > 0) {
-        atrStop =
-          side === 'long' ? entry - atrMult * av : entry + atrMult * av
+        atrDist = atrMult * av
+        atrStop = side === 'long' ? entry - atrDist : entry + atrDist
       }
     }
     return {
       side,
       entry,
+      lastEntryPrice: entry,
       entryTime,
       entryIdx,
       best: entry,
-      size: 1,
-      entryCapital: capital,
-      realizedPnl: 0,
+      qty,
+      cost: notional,
+      baseNotional: notional,
+      entriesUsed: 1,
+      initialRemaining: 1,
       atrStop,
+      atrDist,
       breakEvenArmed: false,
       partialTaken: partialLevels.map(() => false),
     }
   }
 
-  /** Realize `frac` of original size; returns true if position fully closed. */
+  /** Close `fracOfInitial` of the *initial* unit (partials) or of remaining qty. */
   const realize = (
     exitPx: number,
     i: number,
     label: string,
-    fracOfOriginal: number,
+    fracOfInitial: number,
   ): boolean => {
-    if (!pos) return true
-    const f = Math.min(Math.max(fracOfOriginal, 0), pos.size)
-    if (f <= 0) return false
+    if (!pos || pos.qty <= 0) return true
+    // Map initial-unit fraction → share of current qty using initialRemaining scale.
+    const unitFrac = Math.min(Math.max(fracOfInitial, 0), pos.initialRemaining)
+    if (unitFrac <= 0 && fracOfInitial < 1) return false
+    const closeFracOfQty =
+      fracOfInitial >= pos.initialRemaining - 1e-12
+        ? 1
+        : unitFrac / Math.max(pos.initialRemaining, 1e-12)
+    // When closing "all remaining" callers pass pos.initialRemaining or 1 via closeAll
+    const qtyClose =
+      fracOfInitial >= pos.initialRemaining - 1e-12
+        ? pos.qty
+        : pos.qty * Math.min(1, closeFracOfQty)
+    if (qtyClose <= 0) return false
     const side = pos.side
-    const ret = pnlRet(side, pos.entry, exitPx)
-    const pnl = pos.entryCapital * f * ret
-    const pnlPct = ret * 100
-    pos.realizedPnl += pnl
-    pos.size -= f
+    const entry = pos.entry
+    const costClose = pos.cost * (qtyClose / pos.qty)
+    let pnl: number
+    if (side === 'long') {
+      const proceeds = qtyClose * exitPx
+      pnl = proceeds - costClose
+      cash += proceeds
+    } else {
+      pnl = qtyClose * (entry - exitPx)
+      cash += costClose + pnl
+    }
+    const pnlPct = entry > 0 ? (side === 'long' ? (exitPx - entry) / entry : (entry - exitPx) / entry) * 100 : 0
+    pos.qty -= qtyClose
+    pos.cost -= costClose
+    pos.initialRemaining = Math.max(0, pos.initialRemaining - unitFrac)
     trades.push({
       entryTime: pos.entryTime,
       exitTime: bars[i].time,
-      entryPrice: pos.entry,
+      entryPrice: entry,
       exitPrice: exitPx,
       side,
       pnl,
@@ -384,8 +480,7 @@ export function runBuilderSpec(
       price: exitPx,
       label,
     })
-    if (pos.size < 1e-9) {
-      capital = pos.entryCapital + pos.realizedPnl
+    if (pos.qty < 1e-12) {
       pos = null
       return true
     }
@@ -394,7 +489,42 @@ export function runBuilderSpec(
 
   const closeAll = (exitPx: number, i: number, label: string) => {
     if (!pos) return
-    realize(exitPx, i, label, pos.size)
+    realize(exitPx, i, label, pos.initialRemaining)
+  }
+
+  const tryDca = (i: number, price: number) => {
+    if (!pos || dcaMaxAdds <= 0 || dcaStep <= 0) return
+    // entriesUsed includes the initial fill; stop after dcaMaxAdds extras.
+    if (pos.entriesUsed - 1 >= dcaMaxAdds) return
+    const adverse =
+      pos.side === 'long'
+        ? (pos.lastEntryPrice - price) / pos.lastEntryPrice
+        : (price - pos.lastEntryPrice) / pos.lastEntryPrice
+    if (adverse + 1e-12 < dcaStep) return
+    // Level k (0-based): size = baseNotional * mult^k
+    const level = pos.entriesUsed - 1
+    const units = Math.pow(dcaMult, level)
+    const addNotional = pos.baseNotional * units
+    if (addNotional <= 0 || cash < addNotional * 0.999) return
+    const addQty = addNotional / price
+    cash -= addNotional
+    const newCost = pos.cost + addNotional
+    const newQty = pos.qty + addQty
+    pos.entry = newQty > 0 ? newCost / newQty : price
+    pos.cost = newCost
+    pos.qty = newQty
+    pos.lastEntryPrice = price
+    pos.entriesUsed += 1
+    if (pos.atrDist != null) {
+      pos.atrStop =
+        pos.side === 'long' ? pos.entry - pos.atrDist : pos.entry + pos.atrDist
+    }
+    signals.push({
+      time: bars[i].time,
+      side: pos.side === 'long' ? 'buy' : 'sell',
+      price,
+      label: `DCA${pos.entriesUsed - 1}`,
+    })
   }
 
   const pickStop = (
@@ -417,12 +547,13 @@ export function runBuilderSpec(
       candidates.push({ px: entry, label: 'BE' })
     }
     if (!candidates.length) return null
-    // Long: stop below entry → tighter = higher px. Short: tighter = lower px.
     return candidates.reduce((best, cur) => {
       if (side === 'long') return cur.px >= best.px ? cur : best
       return cur.px <= best.px ? cur : best
     })
   }
+
+  const canEnter = (t: number) => allowsSessionEntry(t, sessionOpts)
 
   for (let i = 0; i < n; i++) {
     const c = closes[i]
@@ -435,35 +566,39 @@ export function runBuilderSpec(
     const exitShort = evalRule(exitSE, i, barsArr, series)
 
     if (!pos) {
-      if (wantLong) {
-        pos = openPos('long', c, t, i)
-        signals.push({ time: t, side: 'buy', price: c, label: 'L' })
-      } else if (wantShort) {
-        pos = openPos('short', c, t, i)
-        signals.push({ time: t, side: 'sell', price: c, label: 'S' })
+      if (wantLong && canEnter(t)) {
+        const opened = openPos('long', c, t, i)
+        if (opened) {
+          pos = opened
+          signals.push({ time: t, side: 'buy', price: c, label: 'L' })
+        }
+      } else if (wantShort && canEnter(t)) {
+        const opened = openPos('short', c, t, i)
+        if (opened) {
+          pos = opened
+          signals.push({ time: t, side: 'sell', price: c, label: 'S' })
+        }
       }
     } else if (pos.side === 'long') {
       let done = false
 
-      // Lock ATR stop on first bar ATR is available (entry may be in warmup).
       if (pos.atrStop == null && atrSeries && atrMult > 0) {
         const av = atrSeries[i]
         if (av != null && Number.isFinite(av) && av > 0) {
-          pos.atrStop = pos.entry - atrMult * av
+          pos.atrDist = atrMult * av
+          pos.atrStop = pos.entry - pos.atrDist
         }
       }
 
-      // Arm break-even from intrabar high
       if (!pos.breakEvenArmed && beR > 0 && h >= pos.entry * (1 + beR)) {
         pos.breakEvenArmed = true
       }
 
       const stop = pickStop(pos.side, pos.entry, pos.atrStop, pos.breakEvenArmed)
       if (stop && l <= stop.px) {
-        done = realize(stop.px, i, stop.label, pos.size)
+        done = realize(stop.px, i, stop.label, pos.initialRemaining)
       }
 
-      // Partial profit targets (before full TP)
       if (!done && pos && partialLevels.length) {
         for (let pi = 0; pi < partialLevels.length; pi++) {
           if (!pos || done) break
@@ -472,21 +607,20 @@ export function runBuilderSpec(
           const target = pos.entry * (1 + lvl.profitPct / 100)
           if (h >= target) {
             pos.partialTaken[pi] = true
-            const frac = lvl.closePct / 100
-            const closed = realize(target, i, `P${pi + 1}`, frac)
+            const closed = realize(target, i, `P${pi + 1}`, lvl.closePct / 100)
             if (closed) done = true
           }
         }
       }
 
       if (!done && pos && tpR > 0 && h >= pos.entry * (1 + tpR)) {
-        done = realize(pos.entry * (1 + tpR), i, 'TP', pos.size)
+        done = realize(pos.entry * (1 + tpR), i, 'TP', pos.initialRemaining)
       }
       if (!done && pos && trailR > 0) {
         pos.best = Math.max(pos.best, h)
         const trailPx = pos.best * (1 - trailR)
         if (l <= trailPx) {
-          done = realize(trailPx, i, 'TR', pos.size)
+          done = realize(trailPx, i, 'TR', pos.initialRemaining)
         }
       }
       if (
@@ -495,15 +629,24 @@ export function runBuilderSpec(
         closeAfterBars > 0 &&
         i - pos.entryIdx >= closeAfterBars
       ) {
-        done = realize(c, i, 'NB', pos.size)
+        done = realize(c, i, 'NB', pos.initialRemaining)
       }
       if (!done && pos && exitLong) {
-        done = realize(c, i, 'X', pos.size)
+        done = realize(c, i, 'X', pos.initialRemaining)
+      }
+      if (!done && pos) {
+        // DCA on adverse excursion using bar low
+        tryDca(i, l)
       }
       if (!done && pos && wantShort) {
         closeAll(c, i, 'Flip')
-        pos = openPos('short', c, t, i)
-        signals.push({ time: t, side: 'sell', price: c, label: 'S' })
+        if (canEnter(t)) {
+          const opened = openPos('short', c, t, i)
+          if (opened) {
+            pos = opened
+            signals.push({ time: t, side: 'sell', price: c, label: 'S' })
+          }
+        }
         done = true
       }
       if (!done && pos) pos.best = Math.max(pos.best, h)
@@ -513,7 +656,8 @@ export function runBuilderSpec(
       if (pos.atrStop == null && atrSeries && atrMult > 0) {
         const av = atrSeries[i]
         if (av != null && Number.isFinite(av) && av > 0) {
-          pos.atrStop = pos.entry + atrMult * av
+          pos.atrDist = atrMult * av
+          pos.atrStop = pos.entry + pos.atrDist
         }
       }
 
@@ -523,7 +667,7 @@ export function runBuilderSpec(
 
       const stop = pickStop(pos.side, pos.entry, pos.atrStop, pos.breakEvenArmed)
       if (stop && h >= stop.px) {
-        done = realize(stop.px, i, stop.label, pos.size)
+        done = realize(stop.px, i, stop.label, pos.initialRemaining)
       }
 
       if (!done && pos && partialLevels.length) {
@@ -534,21 +678,20 @@ export function runBuilderSpec(
           const target = pos.entry * (1 - lvl.profitPct / 100)
           if (l <= target) {
             pos.partialTaken[pi] = true
-            const frac = lvl.closePct / 100
-            const closed = realize(target, i, `P${pi + 1}`, frac)
+            const closed = realize(target, i, `P${pi + 1}`, lvl.closePct / 100)
             if (closed) done = true
           }
         }
       }
 
       if (!done && pos && tpR > 0 && l <= pos.entry * (1 - tpR)) {
-        done = realize(pos.entry * (1 - tpR), i, 'TP', pos.size)
+        done = realize(pos.entry * (1 - tpR), i, 'TP', pos.initialRemaining)
       }
       if (!done && pos && trailR > 0) {
         pos.best = Math.min(pos.best, l)
         const trailPx = pos.best * (1 + trailR)
         if (h >= trailPx) {
-          done = realize(trailPx, i, 'TR', pos.size)
+          done = realize(trailPx, i, 'TR', pos.initialRemaining)
         }
       }
       if (
@@ -557,29 +700,29 @@ export function runBuilderSpec(
         closeAfterBars > 0 &&
         i - pos.entryIdx >= closeAfterBars
       ) {
-        done = realize(c, i, 'NB', pos.size)
+        done = realize(c, i, 'NB', pos.initialRemaining)
       }
       if (!done && pos && exitShort) {
-        done = realize(c, i, 'X', pos.size)
+        done = realize(c, i, 'X', pos.initialRemaining)
+      }
+      if (!done && pos) {
+        tryDca(i, h)
       }
       if (!done && pos && wantLong) {
         closeAll(c, i, 'Flip')
-        pos = openPos('long', c, t, i)
-        signals.push({ time: t, side: 'buy', price: c, label: 'L' })
+        if (canEnter(t)) {
+          const opened = openPos('long', c, t, i)
+          if (opened) {
+            pos = opened
+            signals.push({ time: t, side: 'buy', price: c, label: 'L' })
+          }
+        }
         done = true
       }
       if (!done && pos) pos.best = Math.min(pos.best, l)
     }
 
-    // Equity mark (all-in + partial-aware)
-    if (!pos) equityRaw[i] = capital
-    else if (pos.side === 'long') {
-      const ur = pos.entryCapital * pos.size * (c / pos.entry - 1)
-      equityRaw[i] = pos.entryCapital + pos.realizedPnl + ur
-    } else {
-      const ur = pos.entryCapital * pos.size * (1 - c / pos.entry)
-      equityRaw[i] = pos.entryCapital + pos.realizedPnl + ur
-    }
+    equityRaw[i] = markEquity(c)
   }
 
   const maxPoints = 4000

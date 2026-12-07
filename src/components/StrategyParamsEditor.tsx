@@ -6,10 +6,26 @@
 import type {
   BuilderIndicator,
   BuilderPartialExit,
+  BuilderPosition,
   BuilderRisk,
   VelozBuilderSpec,
 } from '../strategy/builderSpec'
+import {
+  BUILDER_TIMEZONES,
+  hhMmToMinutes,
+  minutesToHhMm,
+} from '../strategy/sessionFilter'
 import { IndicatorParamFields } from './IndicatorParamFields'
+
+const WEEKDAY_LABELS = [
+  { d: 1, label: 'Seg' },
+  { d: 2, label: 'Ter' },
+  { d: 3, label: 'Qua' },
+  { d: 4, label: 'Qui' },
+  { d: 5, label: 'Sex' },
+  { d: 6, label: 'Sáb' },
+  { d: 0, label: 'Dom' },
+] as const
 
 interface StrategyParamsEditorProps {
   spec: VelozBuilderSpec
@@ -29,6 +45,17 @@ export function StrategyParamsEditor({
 
   function patchRisk(partial: Partial<BuilderRisk>) {
     patch({ risk: { ...spec.risk, ...partial } })
+  }
+
+  function patchPosition(partial: Partial<BuilderPosition>) {
+    patch({ position: { ...spec.position, ...partial } })
+  }
+
+  function toggleWeekday(day: number) {
+    const set = new Set(spec.position.weekdays)
+    if (set.has(day)) set.delete(day)
+    else set.add(day)
+    patchPosition({ weekdays: [...set].sort((a, b) => a - b) })
   }
 
   function updateIndicatorAt(
@@ -197,6 +224,156 @@ export function StrategyParamsEditor({
             ))}
           </ul>
         )}
+      </div>
+
+      <div className="params-position">
+        <div className="params-partials-head">
+          <h4>Posição / sessão</h4>
+        </div>
+        <p className="muted builder-hint">
+          Risco % usa a distância do stop (SL% ou ATR). DCA adiciona em quedas
+          adversas (marcador <code>DCA1</code>…). Filtros de sessão bloqueiam
+          novas entradas.
+        </p>
+        <div className="simple-rule-row params-risk-row">
+          <NumField
+            label="Risco % equity"
+            value={spec.position.riskPctOfEquity}
+            step={0.1}
+            onChange={(riskPctOfEquity) => patchPosition({ riskPctOfEquity })}
+            title="0 = all-in. Requer stop % ou ATR."
+          />
+          <NumField
+            label="Máx posição %"
+            value={spec.position.maxPositionPct}
+            step={1}
+            onChange={(maxPositionPct) => patchPosition({ maxPositionPct })}
+          />
+          <NumField
+            label="DCA adds"
+            value={spec.position.dcaMaxAdds}
+            step={1}
+            onChange={(dcaMaxAdds) => patchPosition({ dcaMaxAdds })}
+          />
+          <NumField
+            label="DCA step %"
+            value={spec.position.dcaStepPct}
+            step={0.1}
+            onChange={(dcaStepPct) => patchPosition({ dcaStepPct })}
+            disabled={spec.position.dcaMaxAdds <= 0}
+          />
+          <NumField
+            label="DCA mult"
+            value={spec.position.dcaSizeMult}
+            step={0.1}
+            onChange={(dcaSizeMult) => patchPosition({ dcaSizeMult })}
+            disabled={spec.position.dcaMaxAdds <= 0}
+          />
+        </div>
+
+        <div className="params-session-row">
+          <label className="simple-field">
+            <span>Fuso</span>
+            <select
+              value={
+                BUILDER_TIMEZONES.includes(
+                  spec.position.timezone as (typeof BUILDER_TIMEZONES)[number],
+                )
+                  ? spec.position.timezone
+                  : spec.position.timezone
+              }
+              onChange={(e) => patchPosition({ timezone: e.target.value })}
+            >
+              {!BUILDER_TIMEZONES.includes(
+                spec.position.timezone as (typeof BUILDER_TIMEZONES)[number],
+              ) && (
+                <option value={spec.position.timezone}>
+                  {spec.position.timezone}
+                </option>
+              )}
+              {BUILDER_TIMEZONES.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="check-field params-session-check">
+            <input
+              type="checkbox"
+              checked={spec.position.sessionEnabled}
+              onChange={(e) =>
+                patchPosition({ sessionEnabled: e.target.checked })
+              }
+            />
+            <span>Filtro horário</span>
+          </label>
+          <label className="simple-field narrow">
+            <span>Início</span>
+            <input
+              type="time"
+              disabled={!spec.position.sessionEnabled}
+              value={minutesToHhMm(spec.position.sessionStartMin)}
+              onChange={(e) =>
+                patchPosition({
+                  sessionStartMin: hhMmToMinutes(e.target.value),
+                })
+              }
+            />
+          </label>
+          <label className="simple-field narrow">
+            <span>Fim</span>
+            <input
+              type="time"
+              disabled={!spec.position.sessionEnabled}
+              value={minutesToHhMm(spec.position.sessionEndMin % 1440)}
+              onChange={(e) =>
+                patchPosition({
+                  sessionEndMin: hhMmToMinutes(e.target.value) || 1440,
+                })
+              }
+            />
+          </label>
+        </div>
+
+        <div className="params-weekdays" role="group" aria-label="Dias da semana">
+          <span className="params-weekdays-label">Dias</span>
+          {WEEKDAY_LABELS.map(({ d, label }) => {
+            const on =
+              spec.position.weekdays.length === 0 ||
+              spec.position.weekdays.includes(d)
+            const active = spec.position.weekdays.includes(d)
+            return (
+              <button
+                key={d}
+                type="button"
+                className={`params-weekday-btn${active ? ' active' : ''}${
+                  spec.position.weekdays.length === 0 ? ' all' : ''
+                }`}
+                aria-pressed={active}
+                title={
+                  spec.position.weekdays.length === 0
+                    ? 'Todos (clique para restringir)'
+                    : on
+                      ? 'Ativo'
+                      : 'Inativo'
+                }
+                onClick={() => toggleWeekday(d)}
+              >
+                {label}
+              </button>
+            )
+          })}
+          {spec.position.weekdays.length > 0 && (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => patchPosition({ weekdays: [] })}
+            >
+              Todos
+            </button>
+          )}
+        </div>
       </div>
     </section>
   )
