@@ -43,6 +43,14 @@ import {
   type VarKindMap,
 } from './ifLineParser'
 import { allowsSessionEntry, sanitizeTimeZone } from './sessionFilter'
+import {
+  collectFailedLeaves,
+  formatCondition,
+  formatIfLineNode,
+  type ConditionDebugReport,
+  type DebugNode,
+  type RuleDebug,
+} from './conditionDebug'
 
 type SeriesMap = Record<string, SeriesPack>
 
@@ -1031,3 +1039,201 @@ export function runBuilderSpec(
 }
 
 export type { VelozBuilderSpec }
+export type { ConditionDebugReport, RuleDebug, DebugNode } from './conditionDebug'
+export { whyNoEntry } from './conditionDebug'
+
+let debugSeq = 0
+function nextDebugId(prefix: string): string {
+  debugSeq += 1
+  return `${prefix}_${debugSeq}`
+}
+
+function debugEvalRule(
+  expr: EvalRule | null,
+  i: number,
+  barsArr: BarArrays,
+  series: SeriesMap,
+  env: VarEnv | null,
+): DebugNode | null {
+  if (!expr) return null
+
+  if (isIfLineNode(expr)) {
+    if (expr.kind === 'atom') {
+      const value = condAt(expr.cond, i, barsArr, series, env)
+      return {
+        id: nextDebugId('atom'),
+        label: formatCondition(expr.cond),
+        value,
+      }
+    }
+    if (expr.kind === 'boolVar') {
+      const value = evalRule(expr, i, barsArr, series, env)
+      const off = expr.offset ? `[${expr.offset}]` : ''
+      return {
+        id: nextDebugId('var'),
+        label: `${expr.name}${off}`,
+        value,
+      }
+    }
+    if (expr.kind === 'callBool') {
+      const value = evalRule(expr, i, barsArr, series, env)
+      return {
+        id: nextDebugId('call'),
+        label: formatIfLineNode(expr),
+        value,
+      }
+    }
+    const children = expr.parts
+      .map((p) => debugEvalRule(p, i, barsArr, series, env))
+      .filter((n): n is DebugNode => !!n)
+    const value = evalRule(expr, i, barsArr, series, env)
+    return {
+      id: nextDebugId('grp'),
+      label: expr.join.toUpperCase(),
+      value,
+      children,
+    }
+  }
+
+  // Flat BuilderExpr
+  const children = expr.parts.map((p) => {
+    if (isBuilderCondition(p)) {
+      return {
+        id: nextDebugId('atom'),
+        label: formatCondition(p),
+        value: condAt(p, i, barsArr, series, env),
+      } satisfies DebugNode
+    }
+    return debugEvalRule(p, i, barsArr, series, env)!
+  })
+  const value = evalRule(expr, i, barsArr, series, env)
+  return {
+    id: nextDebugId('expr'),
+    label: expr.join.toUpperCase(),
+    value,
+    children,
+  }
+}
+
+/**
+ * Evaluate entry/exit rule trees at a single bar for crosshair debugging.
+ * Reuses the same series / variables / session filters as the backtest engine.
+ */
+export function explainBuilderAtBar(
+  bars: Bar[],
+  rawSpec: unknown,
+  barIndex: number,
+): ConditionDebugReport {
+  debugSeq = 0
+  const spec = normalizeBuilderSpec(rawSpec)
+  const n = bars.length
+  const i = Math.max(0, Math.min(n - 1, Math.floor(barIndex)))
+  const barsArr: BarArrays = {
+    open: bars.map((b) => b.open),
+    high: bars.map((b) => b.high),
+    low: bars.map((b) => b.low),
+    close: bars.map((b) => b.close),
+    volume: bars.map((b) => b.volume),
+  }
+  const series = buildSeries(bars, spec.indicators)
+  const variables = spec.variables ?? []
+  const ordered = orderVariables(variables, spec.indicators)
+  if (!ordered.ok) throw new Error(ordered.error)
+  const compiled = compileVariables(variables, spec.indicators, ordered.order)
+  const byVar = compiled.kinds
+
+  const numSeries = new Map<string, (number | null)[]>()
+  const boolSeries = new Map<string, boolean[]>()
+  for (const [name, kind] of byVar) {
+    if (kind === 'num') numSeries.set(name, new Array(n).fill(null))
+    else boolSeries.set(name, new Array(n).fill(false))
+  }
+
+  // Replay variables up to bar i so lookbacks on bool/num series work.
+  for (let j = 0; j <= i; j++) {
+    const env: VarEnv = { bool: new Map(), numSeries, boolSeries }
+    for (const name of ordered.order) {
+      const kind = byVar.get(name)
+      if (kind === 'num') {
+        const operand = compiled.nums.get(name)!
+        numSeries.get(name)![j] = resolveOp(operand, j, barsArr, series, env)
+      } else if (kind === 'bool') {
+        const tree = compiled.bools.get(name)!
+        const b = evalRule(tree, j, barsArr, series, env)
+        env.bool.set(name, b)
+        boolSeries.get(name)![j] = b
+      }
+    }
+  }
+
+  const env: VarEnv = { bool: new Map(), numSeries, boolSeries }
+  for (const [name, kind] of byVar) {
+    if (kind === 'bool') env.bool.set(name, boolSeries.get(name)![i] === true)
+  }
+
+  const longE = resolveRule(
+    spec.rules.longIf,
+    spec.rules.long,
+    spec.indicators,
+    'Entrada long',
+    byVar,
+  )
+  const shortE = resolveRule(
+    spec.rules.shortIf,
+    spec.rules.short,
+    spec.indicators,
+    'Entrada short',
+    byVar,
+  )
+  const exitLE = resolveRule(
+    spec.rules.exitLongIf,
+    spec.rules.exitLong,
+    spec.indicators,
+    'Saída long',
+    byVar,
+  )
+  const exitSE = resolveRule(
+    spec.rules.exitShortIf,
+    spec.rules.exitShort,
+    spec.indicators,
+    'Saída short',
+    byVar,
+  )
+
+  const makeRule = (
+    key: RuleDebug['key'],
+    title: string,
+    rule: EvalRule | null,
+  ): RuleDebug => {
+    const tree = debugEvalRule(rule, i, barsArr, series, env)
+    const value = rule ? evalRule(rule, i, barsArr, series, env) : null
+    return {
+      key,
+      title,
+      value: rule ? value : null,
+      tree,
+      failedLeaves: value === false ? collectFailedLeaves(tree) : [],
+    }
+  }
+
+  const posCfg = spec.position
+  const sessionAllowed = allowsSessionEntry(bars[i]?.time ?? 0, {
+    timezone: sanitizeTimeZone(posCfg.timezone),
+    weekdays: posCfg.weekdays,
+    sessionEnabled: posCfg.sessionEnabled,
+    sessionStartMin: posCfg.sessionStartMin,
+    sessionEndMin: posCfg.sessionEndMin,
+  })
+
+  return {
+    barIndex: i,
+    time: bars[i]?.time ?? 0,
+    sessionAllowed,
+    rules: [
+      makeRule('long', 'Entrada long', longE),
+      makeRule('short', 'Entrada short', shortE),
+      makeRule('exitLong', 'Saída long', exitLE),
+      makeRule('exitShort', 'Saída short', exitSE),
+    ],
+  }
+}
