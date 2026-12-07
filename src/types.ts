@@ -106,6 +106,18 @@ export interface NormalizedIndicator {
   data: IndicatorChartPoint[]
 }
 
+/** Values under the chart crosshair (legend + overlay). */
+export interface CrosshairSnapshot {
+  time: BarTime
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+  /** Indicator id → value at that bar (null = gap / whitespace). */
+  indicators: Record<string, number | null>
+}
+
 export interface BacktestResult {
   signals: Signal[]
   trades: Trade[]

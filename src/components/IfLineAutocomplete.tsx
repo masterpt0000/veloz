@@ -18,6 +18,7 @@ import {
   type FieldSuggestion,
   type IdentSuggestion,
 } from '../strategy/ifLineCompletions'
+import { parseIfLineDetailed } from '../strategy/ifLineParser'
 
 interface IfLineAutocompleteProps {
   value: string | null
@@ -45,6 +46,7 @@ export function IfLineAutocomplete({
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
   const [ctx, setCtx] = useState<CompletionContext | null>(null)
+  const [parseError, setParseError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -54,6 +56,23 @@ export function IfLineAutocomplete({
   useEffect(() => {
     if (!focused) setDraft(external)
   }, [external, focused])
+
+  const validate = useCallback(
+    (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed) {
+        setParseError(null)
+        return
+      }
+      const r = parseIfLineDetailed(trimmed, indicators)
+      setParseError(r.ok ? null : r.error)
+    },
+    [indicators],
+  )
+
+  useEffect(() => {
+    validate(draft)
+  }, [draft, validate])
 
   const refresh = useCallback(
     (text: string, caret: number) => {
@@ -236,6 +255,11 @@ export function IfLineAutocomplete({
           </ul>
         )}
       </div>
+      {parseError && (
+        <p className="ifline-parse-error" role="alert">
+          {parseError}
+        </p>
+      )}
     </div>
   )
 }
