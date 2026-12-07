@@ -1029,6 +1029,69 @@ html[data-theme='dark'] .indicator-chip-value {
   max-width: 100%;
 }
 
+.params-position {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.params-session-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+}
+
+.params-session-check {
+  padding-bottom: 8px;
+}
+
+.params-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.params-weekdays-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-soft);
+  margin-right: 4px;
+}
+
+.params-weekday-btn {
+  min-width: 2.4rem;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.params-weekday-btn.all {
+  opacity: 0.85;
+}
+
+.params-weekday-btn.active {
+  border-color: var(--accent, #0f766e);
+  background: color-mix(in srgb, var(--accent, #0f766e) 18%, transparent);
+  color: var(--ink);
+}
+
+@media (max-width: 720px) {
+  .params-session-row .simple-field {
+    flex: 1 1 40%;
+    min-width: 110px;
+  }
+}
+
 .risk-hint {
   margin: 0 2px 4px;
 }

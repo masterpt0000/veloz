@@ -66,9 +66,10 @@ export const ADVANCED_TA_HELP = `/**
  * Builder if-lines (not Advanced JS) also support bare ids + [n]:
  *   ema > ema[1] | ema - ema[1] > 0 | close > close[1] | id.field[1]
  *
- * Builder risk (Parâmetros, motor builtin): stop % / ATR (k×ATR), break-even,
- * partial exits, close after N bars — markers SL, ATR, BE, TP, TR, P1…, NB.
- * In free JS Advanced, implement exits yourself with ta.atr / signals.
+ * Builder risk/position (Parâmetros): stop % / ATR, break-even, partials,
+ * close after N bars, risk % equity sizing, DCA adds, session/weekday filters
+ * (UTC or IANA tz). Markers: SL, ATR, BE, TP, TR, P1…, NB, DCA1…
+ * In free JS Advanced, implement sizing/exits yourself with ta.atr / signals.
  *
  * indicators[]: { id, title, values, pane: 'overlay'|'separate', color?, style?, paneId? }
  */

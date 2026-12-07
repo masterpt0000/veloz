@@ -134,12 +134,59 @@ export function defaultBuilderRisk(): BuilderRisk {
   }
 }
 
+/**
+ * Position sizing, DCA adds, and session filters.
+ * Defaults preserve legacy all-in / always-on behaviour.
+ */
+export interface BuilderPosition {
+  /**
+   * Risk % of equity per trade using stop distance.
+   * 0 = all-in (legacy). Requires a stop (% or ATR) to size; otherwise all-in.
+   */
+  riskPctOfEquity: number
+  /** Cap on position notional as % of equity (default 100). */
+  maxPositionPct: number
+  /** Extra DCA adds after the initial entry. 0 = off. */
+  dcaMaxAdds: number
+  /** Adverse move % from last fill to trigger next DCA add. */
+  dcaStepPct: number
+  /** Size multiplier per DCA level (1 = equal adds, 2 = double each). */
+  dcaSizeMult: number
+  /**
+   * Allowed weekdays in `timezone` (0=Sun … 6=Sat). Empty = all days.
+   */
+  weekdays: number[]
+  /** When true, only allow entries inside [sessionStartMin, sessionEndMin). */
+  sessionEnabled: boolean
+  /** Minutes from local midnight [0, 1439]. */
+  sessionStartMin: number
+  sessionEndMin: number
+  /** IANA timezone or UTC. */
+  timezone: string
+}
+
+export function defaultBuilderPosition(): BuilderPosition {
+  return {
+    riskPctOfEquity: 0,
+    maxPositionPct: 100,
+    dcaMaxAdds: 0,
+    dcaStepPct: 1,
+    dcaSizeMult: 1,
+    weekdays: [],
+    sessionEnabled: false,
+    sessionStartMin: 0,
+    sessionEndMin: 24 * 60,
+    timezone: 'UTC',
+  }
+}
+
 export interface VelozBuilderSpec {
   version: 1
   name: string
   indicators: BuilderIndicator[]
   rules: BuilderRules
   risk: BuilderRisk
+  position: BuilderPosition
 }
 
 export const BUILDER_OP_LABELS: Record<BuilderOp, string> = {
@@ -265,6 +312,7 @@ export function defaultBuilderSpec(name = 'Nova estratégia (builder)'): VelozBu
       exitShortIf: null,
     },
     risk: defaultBuilderRisk(),
+    position: defaultBuilderPosition(),
   }
 }
 
@@ -288,6 +336,8 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
 
   const rules = o.rules && typeof o.rules === 'object' ? o.rules : base.rules
   const risk = o.risk && typeof o.risk === 'object' ? o.risk : base.risk
+  const position =
+    o.position && typeof o.position === 'object' ? o.position : base.position
 
   return {
     version: 1,
@@ -306,6 +356,7 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
       exitShortIf: strOrNull(rules.exitShortIf),
     },
     risk: normalizeRisk(risk),
+    position: normalizePosition(position),
   }
 }
 
@@ -337,6 +388,37 @@ function normalizeRisk(raw: unknown): BuilderRisk {
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v))
+}
+
+function normalizePosition(raw: unknown): BuilderPosition {
+  const base = defaultBuilderPosition()
+  if (!raw || typeof raw !== 'object') return base
+  const p = raw as Partial<BuilderPosition>
+  const weekdays = Array.isArray(p.weekdays)
+    ? [
+        ...new Set(
+          p.weekdays
+            .map((d) => Math.floor(Number(d)))
+            .filter((d) => d >= 0 && d <= 6),
+        ),
+      ].sort((a, b) => a - b)
+    : []
+  const tz =
+    typeof p.timezone === 'string' && p.timezone.trim()
+      ? p.timezone.trim()
+      : base.timezone
+  return {
+    riskPctOfEquity: num(p.riskPctOfEquity, 0),
+    maxPositionPct: clamp(num(p.maxPositionPct, 100), 1, 100),
+    dcaMaxAdds: Math.max(0, Math.min(10, Math.floor(num(p.dcaMaxAdds, 0)))),
+    dcaStepPct: num(p.dcaStepPct, 1),
+    dcaSizeMult: Math.max(0.1, num(p.dcaSizeMult, 1) || 1),
+    weekdays,
+    sessionEnabled: p.sessionEnabled === true,
+    sessionStartMin: clamp(Math.floor(num(p.sessionStartMin, 0)), 0, 1439),
+    sessionEndMin: clamp(Math.floor(num(p.sessionEndMin, 1440)), 0, 1440),
+    timezone: tz,
+  }
 }
 
 /** Rewrite indicator refs inside structured rules + free-text if-lines. */

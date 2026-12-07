@@ -94,9 +94,9 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             Suporta <code>and</code>/<code>or</code> e parênteses
             (AND liga mais forte que OR). Em Avançado: <code>ta.</code>{' '}
             (ex. <code>ta.ema(closes, 12)</code>, <code>ta.atr(h,l,c,14)</code>) e
-            lookback em JS com <code>series[i - 1]</code>. Saídas ricas no Builder
-            (Parâmetros): stop ATR, break-even, parciais, fecho após N barras —
-            marcadores SL/ATR/BE/P1/NB no gráfico.
+            lookback em JS com <code>series[i - 1]</code>. Builder (Parâmetros):
+            saídas ricas (ATR/BE/parciais/N barras), risco % equity, DCA e
+            sessão/dias — marcadores SL/ATR/BE/P1/NB/DCA no gráfico.
           </p>
         </div>
       </div>

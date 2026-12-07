@@ -9,6 +9,7 @@ import {
 import { runBuilderSpec } from './builderEngine'
 import {
   defaultBuilderIndicator,
+  defaultBuilderPosition,
   defaultBuilderRisk,
   defaultBuilderSpec,
   normalizeBuilderSpec,
@@ -269,5 +270,95 @@ describe('runBuilderSpec richer exits', () => {
     expect(spec.risk.partialExits).toEqual([])
     expect(spec.risk.closeAfterBars).toBe(0)
     expect(spec.risk.takeProfitPct).toBe(1)
+    expect(spec.position.riskPctOfEquity).toBe(0)
+    expect(spec.position.dcaMaxAdds).toBe(0)
+    expect(spec.position.weekdays).toEqual([])
+  })
+})
+
+describe('runBuilderSpec position management', () => {
+  function longSpec(
+    risk = defaultBuilderRisk(),
+    position = defaultBuilderPosition(),
+  ) {
+    const sma = defaultBuilderIndicator('sma', { id: 'sma1', period: 2 })
+    return {
+      version: 1 as const,
+      name: 'pos-mgmt',
+      indicators: [sma],
+      rules: {
+        long: null,
+        short: null,
+        exitLong: null,
+        exitShort: null,
+        longIf: 'close > 0',
+        shortIf: null,
+        exitLongIf: null,
+        exitShortIf: null,
+      },
+      risk,
+      position,
+    }
+  }
+
+  it('risk % sizing reduces trade PnL vs all-in when stop is set', () => {
+    const bars = makeFixtureBars(80)
+    const risk = { ...defaultBuilderRisk(), stopLossPct: 2, takeProfitPct: 5 }
+    const allIn = runBuilderSpec(bars, longSpec(risk), 10_000)
+    const sized = runBuilderSpec(
+      bars,
+      longSpec(risk, {
+        ...defaultBuilderPosition(),
+        riskPctOfEquity: 1, // 1% equity / 2% stop → 50% position
+      }),
+      10_000,
+    )
+    expect(sized.metrics.tradeCount).toBeGreaterThan(0)
+    // With half size, absolute equity move should be smaller in magnitude
+    expect(Math.abs(sized.metrics.totalReturnPct)).toBeLessThan(
+      Math.abs(allIn.metrics.totalReturnPct) + 1e-6,
+    )
+  })
+
+  it('DCA emits DCA markers on adverse moves', () => {
+    const start = 1_700_000_000
+    const closes = [100, 100, 99, 98, 97, 96, 95, 94, 100, 101]
+    const bars = closes.map((close, i) => {
+      const open = i === 0 ? close : closes[i - 1]
+      return {
+        time: start + i * 3600,
+        open,
+        high: Math.max(open, close) + 0.05,
+        low: Math.min(open, close) - 0.05,
+        close,
+        volume: 1000,
+      }
+    })
+    const result = runBuilderSpec(
+      bars,
+      longSpec(defaultBuilderRisk(), {
+        ...defaultBuilderPosition(),
+        dcaMaxAdds: 3,
+        dcaStepPct: 1,
+        dcaSizeMult: 1,
+      }),
+      10_000,
+    )
+    expect(result.signals.some((s) => s.label?.startsWith('DCA'))).toBe(true)
+  })
+
+  it('weekday filter blocks entries outside allowed days', () => {
+    // Fixture bars start at 1_700_000_000 → 2023-11-14 22:13 UTC (Tue)
+    const bars = makeFixtureBars(50)
+    const blocked = runBuilderSpec(
+      bars,
+      longSpec(defaultBuilderRisk(), {
+        ...defaultBuilderPosition(),
+        weekdays: [0], // Sunday only
+      }),
+      10_000,
+    )
+    expect(blocked.signals.filter((s) => s.label === 'L')).toHaveLength(0)
+    expect(blocked.metrics.tradeCount).toBe(0)
   })
 })

@@ -221,11 +221,10 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         falso em silêncio). Warmup: barras sem valor (NaN) não disparam.
       </p>
       <p className="muted builder-hint risk-hint">
-        Risco edita-se em <strong>Parâmetros</strong> acima: TP/SL/trailing, stop
-        ATR (k×ATR), break-even, saídas parciais e fecho após N barras. 0 /
-        vazio = desligado. Marcadores no gráfico: SL, ATR, BE, TP, TR, P1…, NB,
-        X. Preferência: regras de saída estruturadas; stops/TP são intrabar no
-        motor.
+        Risco e posição em <strong>Parâmetros</strong>: TP/SL/trailing, stop ATR,
+        break-even, parciais, N barras, risco % equity, DCA e filtro
+        horário/dias (UTC ou fuso). 0 / vazio = off. Marcadores: SL, ATR, BE,
+        TP, TR, P1…, NB, DCA1…, X.
       </p>
     </div>
   )
