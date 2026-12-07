@@ -5,6 +5,8 @@
 
 import type {
   BuilderIndicator,
+  BuilderPartialExit,
+  BuilderRisk,
   VelozBuilderSpec,
 } from '../strategy/builderSpec'
 import { IndicatorParamFields } from './IndicatorParamFields'
@@ -25,6 +27,10 @@ export function StrategyParamsEditor({
     onChange({ ...spec, ...partial })
   }
 
+  function patchRisk(partial: Partial<BuilderRisk>) {
+    patch({ risk: { ...spec.risk, ...partial } })
+  }
+
   function updateIndicatorAt(
     index: number,
     updater: (ind: BuilderIndicator) => BuilderIndicator,
@@ -33,6 +39,29 @@ export function StrategyParamsEditor({
       indicators: spec.indicators.map((ind, i) =>
         i === index ? updater(ind) : ind,
       ),
+    })
+  }
+
+  function updatePartial(index: number, next: BuilderPartialExit) {
+    const partialExits = spec.risk.partialExits.map((p, i) =>
+      i === index ? next : p,
+    )
+    patchRisk({ partialExits })
+  }
+
+  function addPartial() {
+    if (spec.risk.partialExits.length >= 5) return
+    patchRisk({
+      partialExits: [
+        ...spec.risk.partialExits,
+        { profitPct: 1, closePct: 50 },
+      ],
+    })
+  }
+
+  function removePartial(index: number) {
+    patchRisk({
+      partialExits: spec.risk.partialExits.filter((_, i) => i !== index),
     })
   }
 
@@ -71,26 +100,103 @@ export function StrategyParamsEditor({
           label="Take profit %"
           value={spec.risk.takeProfitPct}
           step={0.1}
-          onChange={(takeProfitPct) =>
-            patch({ risk: { ...spec.risk, takeProfitPct } })
-          }
+          onChange={(takeProfitPct) => patchRisk({ takeProfitPct })}
         />
         <NumField
           label="Stop loss %"
           value={spec.risk.stopLossPct}
           step={0.1}
-          onChange={(stopLossPct) =>
-            patch({ risk: { ...spec.risk, stopLossPct } })
-          }
+          onChange={(stopLossPct) => patchRisk({ stopLossPct })}
         />
         <NumField
           label="Trailing %"
           value={spec.risk.trailingStopPct}
           step={0.1}
-          onChange={(trailingStopPct) =>
-            patch({ risk: { ...spec.risk, trailingStopPct } })
-          }
+          onChange={(trailingStopPct) => patchRisk({ trailingStopPct })}
         />
+      </div>
+
+      <div className="simple-rule-row params-risk-row params-risk-exits">
+        <NumField
+          label="Stop ATR ×"
+          value={spec.risk.stopLossAtrMult}
+          step={0.1}
+          onChange={(stopLossAtrMult) => patchRisk({ stopLossAtrMult })}
+          title="Stop = k × ATR(período) no preço de entrada. 0 = off."
+        />
+        <NumField
+          label="ATR período"
+          value={spec.risk.stopLossAtrPeriod}
+          step={1}
+          onChange={(stopLossAtrPeriod) => patchRisk({ stopLossAtrPeriod })}
+          disabled={spec.risk.stopLossAtrMult <= 0}
+        />
+        <NumField
+          label="Break-even %"
+          value={spec.risk.breakEvenTriggerPct}
+          step={0.1}
+          onChange={(breakEvenTriggerPct) => patchRisk({ breakEvenTriggerPct })}
+          title="Após X% de lucro, move o stop para a entrada. 0 = off."
+        />
+        <NumField
+          label="Fechar após N barras"
+          value={spec.risk.closeAfterBars}
+          step={1}
+          onChange={(closeAfterBars) => patchRisk({ closeAfterBars })}
+          title="Fecha o restante após N barras. 0 = off."
+        />
+      </div>
+
+      <div className="params-partials">
+        <div className="params-partials-head">
+          <h4>Saídas parciais</h4>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={addPartial}
+            disabled={spec.risk.partialExits.length >= 5}
+          >
+            + Nível
+          </button>
+        </div>
+        <p className="muted builder-hint">
+          Fecha N% da posição original em cada alvo de lucro. Marcadores{' '}
+          <code>P1</code>… no gráfico. Vazio = off.
+        </p>
+        {spec.risk.partialExits.length === 0 ? (
+          <p className="muted params-partials-empty">Nenhum nível</p>
+        ) : (
+          <ul className="params-partial-list">
+            {spec.risk.partialExits.map((lvl, index) => (
+              <li key={index} className="params-partial-row">
+                <NumField
+                  label={`P${index + 1} lucro %`}
+                  value={lvl.profitPct}
+                  step={0.1}
+                  onChange={(profitPct) =>
+                    updatePartial(index, { ...lvl, profitPct })
+                  }
+                />
+                <NumField
+                  label="Fecha %"
+                  value={lvl.closePct}
+                  step={1}
+                  onChange={(closePct) =>
+                    updatePartial(index, { ...lvl, closePct })
+                  }
+                />
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-label={`Remover nível P${index + 1}`}
+                  onClick={() => removePartial(index)}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </section>
   )
@@ -101,20 +207,25 @@ function NumField({
   value,
   onChange,
   step = 1,
+  title,
+  disabled = false,
 }: {
   label: string
   value: number
   onChange: (v: number) => void
   step?: number
+  title?: string
+  disabled?: boolean
 }) {
   return (
-    <label className="simple-field narrow">
+    <label className="simple-field narrow" title={title}>
       <span>{label}</span>
       <input
         type="number"
         step={step}
         min={0}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value) || 0)}
       />
     </label>

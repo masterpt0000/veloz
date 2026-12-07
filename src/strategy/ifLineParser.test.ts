@@ -5,7 +5,7 @@ import {
   parseSimpleIfLine,
   runBuilderSpec,
 } from './builderEngine'
-import { defaultBuilderIndicator, type VelozBuilderSpec } from './builderSpec'
+import { defaultBuilderIndicator, defaultBuilderRisk, type VelozBuilderSpec } from './builderSpec'
 import { parseIfLine, parseIfLineDetailed } from './ifLineParser'
 
 const inds = [
@@ -36,7 +36,7 @@ function makeSpec(rules: Partial<VelozBuilderSpec['rules']>): VelozBuilderSpec {
       exitShortIf: null,
       ...rules,
     },
-    risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+    risk: defaultBuilderRisk(),
   }
 }
 
@@ -183,7 +183,7 @@ describe('Tiago rsi teste regression (entry + OR exit)', () => {
           exitLongIf: '(fast < 50 and fast > slow) or close > 105',
           exitShortIf: null,
         },
-        risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+        risk: defaultBuilderRisk(),
       },
       10_000,
     )
@@ -500,7 +500,7 @@ describe('Aroon multi-output + lookbacks (Tiago SMA+RSI amostra)', () => {
             exitLongIf: null,
             exitShortIf: null,
           },
-          risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+          risk: defaultBuilderRisk(),
         },
         10_000,
       ),
@@ -523,7 +523,7 @@ describe('Aroon multi-output + lookbacks (Tiago SMA+RSI amostra)', () => {
         exitLongIf: 'ema1.aroonUp < ema1.aroonDown or ema1.main < 0',
         exitShortIf: null,
       },
-      risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+      risk: defaultBuilderRisk(),
     }
     const result = runBuilderSpec(bars, spec, 10_000)
     expect(result.barCount).toBe(800)

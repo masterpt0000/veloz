@@ -93,8 +93,10 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             <code>id.main</code>. Aritmética: <code>ema - ema[1] &gt; 0</code>.
             Suporta <code>and</code>/<code>or</code> e parênteses
             (AND liga mais forte que OR). Em Avançado: <code>ta.</code>{' '}
-            (ex. <code>ta.ema(closes, 12)</code>) e lookback em JS com{' '}
-            <code>series[i - 1]</code>.
+            (ex. <code>ta.ema(closes, 12)</code>, <code>ta.atr(h,l,c,14)</code>) e
+            lookback em JS com <code>series[i - 1]</code>. Saídas ricas no Builder
+            (Parâmetros): stop ATR, break-even, parciais, fecho após N barras —
+            marcadores SL/ATR/BE/P1/NB no gráfico.
           </p>
         </div>
       </div>

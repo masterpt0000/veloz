@@ -6,6 +6,7 @@
 import {
   BUILDER_STUB_CODE,
   defaultBuilderIndicator,
+  defaultBuilderRisk,
   defaultBuilderSpec,
   type VelozBuilderSpec,
 } from './builderSpec'
@@ -77,7 +78,7 @@ export function templateSmaCross(): VelozBuilderSpec {
       exitLongIf: null,
       exitShortIf: null,
     },
-    risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 0 },
+    risk: defaultBuilderRisk(),
   }
 }
 
@@ -121,7 +122,7 @@ export function templateRsiMeanReversion(): VelozBuilderSpec {
       exitLongIf: null,
       exitShortIf: null,
     },
-    risk: { takeProfitPct: 2, stopLossPct: 1.5, trailingStopPct: 0 },
+    risk: { ...defaultBuilderRisk(), takeProfitPct: 2, stopLossPct: 1.5 },
   }
 }
 
@@ -166,7 +167,7 @@ export function templateBbBreakout(): VelozBuilderSpec {
       exitLongIf: null,
       exitShortIf: null,
     },
-    risk: { takeProfitPct: 3, stopLossPct: 1.5, trailingStopPct: 1 },
+    risk: { ...defaultBuilderRisk(), takeProfitPct: 3, stopLossPct: 1.5, trailingStopPct: 1 },
   }
 }
 
@@ -221,7 +222,7 @@ export function templateRciReversal(): VelozBuilderSpec {
       exitLongIf: null,
       exitShortIf: null,
     },
-    risk: { takeProfitPct: 2, stopLossPct: 1.5, trailingStopPct: 0 },
+    risk: { ...defaultBuilderRisk(), takeProfitPct: 2, stopLossPct: 1.5 },
   }
 }
 
@@ -279,7 +280,7 @@ export function templateSupertrendStoch(): VelozBuilderSpec {
       exitLongIf: null,
       exitShortIf: null,
     },
-    risk: { takeProfitPct: 0, stopLossPct: 0, trailingStopPct: 2 },
+    risk: { ...defaultBuilderRisk(), trailingStopPct: 2 },
   }
 }
 
