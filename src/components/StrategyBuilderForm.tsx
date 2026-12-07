@@ -14,6 +14,7 @@ import {
   type BuilderOp,
   type BuilderOperand,
   type BuilderOutputKey,
+  type BuilderVariable,
   type VelozBuilderSpec,
 } from '../strategy/builderSpec'
 import { IfLineAutocomplete } from './IfLineAutocomplete'
@@ -91,6 +92,12 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
   function setRules(rules: VelozBuilderSpec['rules']) {
     patch({ rules })
   }
+
+  function setVariables(variables: BuilderVariable[]) {
+    patch({ variables })
+  }
+
+  const variables = spec.variables ?? []
 
   return (
     <div className="builder-form">
@@ -178,11 +185,18 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         </ul>
       </section>
 
+      <VariablesBlock
+        variables={variables}
+        indicators={spec.indicators}
+        onChange={setVariables}
+      />
+
       <RuleBlock
         title="Entrada long"
         expr={spec.rules.long}
         ifLine={spec.rules.longIf}
         indicators={spec.indicators}
+        variables={variables}
         onExpr={(long) => setRules({ ...spec.rules, long })}
         onIf={(longIf) => setRules({ ...spec.rules, longIf })}
       />
@@ -191,6 +205,7 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         expr={spec.rules.short}
         ifLine={spec.rules.shortIf}
         indicators={spec.indicators}
+        variables={variables}
         onExpr={(short) => setRules({ ...spec.rules, short })}
         onIf={(shortIf) => setRules({ ...spec.rules, shortIf })}
         allowEmpty
@@ -200,6 +215,7 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         expr={spec.rules.exitLong}
         ifLine={spec.rules.exitLongIf}
         indicators={spec.indicators}
+        variables={variables}
         onExpr={(exitLong) => setRules({ ...spec.rules, exitLong })}
         onIf={(exitLongIf) => setRules({ ...spec.rules, exitLongIf })}
       />
@@ -208,17 +224,18 @@ export function StrategyBuilderForm({ spec, onChange }: StrategyBuilderFormProps
         expr={spec.rules.exitShort}
         ifLine={spec.rules.exitShortIf}
         indicators={spec.indicators}
+        variables={variables}
         onExpr={(exitShort) => setRules({ ...spec.rules, exitShort })}
         onIf={(exitShortIf) => setRules({ ...spec.rules, exitShortIf })}
         allowEmpty
       />
 
       <p className="muted builder-hint">
-        If-lines: <code>ema &gt; ema[1]</code>, <code>close[1]</code>,{' '}
-        <code>id.campo[2]</code>, aritmética <code>ema - ema[1] &gt; 0</code>,{' '}
-        <code>and</code>/<code>or</code> e parênteses. Bare <code>id</code> ={' '}
-        <code>id.main</code>. Campos inválidos mostram erro inline (não avaliam
-        falso em silêncio). Warmup: barras sem valor (NaN) não disparam.
+        If-lines: <code>ema &gt; ema[1]</code>, variáveis{' '}
+        <code>trend = ema &gt; ema[1]</code> reutilizáveis em entrada/saída,{' '}
+        <code>close[1]</code>, aritmética <code>ema - ema[1] &gt; 0</code>,{' '}
+        <code>and</code>/<code>or</code>. Bare <code>id</code> ={' '}
+        <code>id.main</code>. Erros inline; warmup NaN não dispara.
       </p>
       <p className="muted builder-hint risk-hint">
         Risco e posição em <strong>Parâmetros</strong>: TP/SL/trailing, stop ATR,
@@ -312,11 +329,103 @@ function DraftTextField({
   )
 }
 
+function VariablesBlock({
+  variables,
+  indicators,
+  onChange,
+}: {
+  variables: BuilderVariable[]
+  indicators: BuilderIndicator[]
+  onChange: (next: BuilderVariable[]) => void
+}) {
+  return (
+    <section className="simple-block">
+      <div className="simple-block-head">
+        <h3>Variáveis</h3>
+        <div className="code-actions">
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() =>
+              onChange([
+                ...variables,
+                {
+                  name: `trend${variables.length ? variables.length + 1 : ''}`,
+                  expr: '',
+                },
+              ])
+            }
+          >
+            + variável
+          </button>
+        </div>
+      </div>
+      <p className="muted builder-hint" style={{ marginTop: 0 }}>
+        Ex.: <code>trend = ema12 &gt; ema12[1]</code> — use <code>trend</code> nas
+        if-lines de entrada/saída. Ciclos e nomes inválidos mostram erro.
+      </p>
+      {variables.length === 0 ? (
+        <p className="muted">Nenhuma variável — opcional.</p>
+      ) : (
+        <ul className="builder-var-list">
+          {variables.map((v, index) => (
+            <li key={`var-${index}`} className="builder-var-row">
+              <label className="simple-field narrow">
+                <span>Nome</span>
+                <input
+                  type="text"
+                  value={v.name}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    const name = e.target.value
+                    onChange(
+                      variables.map((row, i) =>
+                        i === index ? { ...row, name } : row,
+                      ),
+                    )
+                  }}
+                />
+              </label>
+              <div className="builder-var-expr">
+                <IfLineAutocomplete
+                  label="Expressão"
+                  value={v.expr || null}
+                  onChange={(expr) =>
+                    onChange(
+                      variables.map((row, i) =>
+                        i === index ? { ...row, expr: expr ?? '' } : row,
+                      ),
+                    )
+                  }
+                  indicators={indicators}
+                  variables={variables.filter((_, i) => i !== index)}
+                  mode="variable-rhs"
+                  placeholder="ex.: ema12 > ema12[1]"
+                />
+              </div>
+              <button
+                type="button"
+                className="btn ghost danger"
+                onClick={() =>
+                  onChange(variables.filter((_, i) => i !== index))
+                }
+              >
+                Remover
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 function RuleBlock({
   title,
   expr,
   ifLine,
   indicators,
+  variables = [],
   onExpr,
   onIf,
   allowEmpty = false,
@@ -325,6 +434,7 @@ function RuleBlock({
   expr: BuilderExpr | null
   ifLine: string | null
   indicators: BuilderIndicator[]
+  variables?: BuilderVariable[]
   onExpr: (e: BuilderExpr | null) => void
   onIf: (s: string | null) => void
   allowEmpty?: boolean
@@ -383,6 +493,8 @@ function RuleBlock({
         value={ifLine}
         onChange={onIf}
         indicators={indicators}
+        variables={variables}
+        placeholder="ex.: trend and rsi14 < 30"
       />
 
       {active.parts.length > 1 && (

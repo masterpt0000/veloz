@@ -25,11 +25,14 @@ import {
   packToChartIndicators,
   type SeriesPack,
 } from './indicators/compute'
+import { orderVariables } from './builderVariables'
 import { atr as computeAtr } from './indicators/math'
 import {
+  compileVariables,
   parseIfLine,
   parseIfLineDetailed,
   type IfLineNode,
+  type VarKindMap,
 } from './ifLineParser'
 import { allowsSessionEntry, sanitizeTimeZone } from './sessionFilter'
 
@@ -46,6 +49,15 @@ type BarArrays = {
   volume: number[]
 }
 
+/** Per-bar resolved named variables. */
+type VarEnv = {
+  bool: Map<string, boolean>
+  /** name → value at each bar index (for lookbacks on numeric vars). */
+  numSeries: Map<string, (number | null)[]>
+  /** name → bool at each bar (for trend[1] lookbacks). */
+  boolSeries: Map<string, boolean[]>
+}
+
 function buildSeries(bars: Bar[], indicators: BuilderIndicator[]): SeriesMap {
   const map: SeriesMap = {}
   for (const ind of indicators) {
@@ -59,10 +71,11 @@ function resolveOp(
   i: number,
   barsArr: BarArrays,
   series: SeriesMap,
+  env: VarEnv | null,
 ): number | null {
   if (op.type === 'arith') {
-    const left = resolveOp(op.left, i, barsArr, series)
-    const right = resolveOp(op.right, i, barsArr, series)
+    const left = resolveOp(op.left, i, barsArr, series, env)
+    const right = resolveOp(op.right, i, barsArr, series, env)
     if (left == null || right == null) return null
     let v: number
     switch (op.op) {
@@ -85,6 +98,15 @@ function resolveOp(
     return Number.isFinite(v) ? v : null
   }
   if (op.type === 'constant') return op.value
+  if (op.type === 'var') {
+    const off = Math.max(0, op.offset ?? 0)
+    const idx = i - off
+    if (idx < 0 || !env) return null
+    const arr = env.numSeries.get(op.name)
+    if (!arr) return null
+    const v = arr[idx]
+    return v == null || !Number.isFinite(v) ? null : v
+  }
   const off = Math.max(0, op.offset ?? 0)
   const idx = i - off
   if (idx < 0) return null
@@ -104,9 +126,10 @@ function condAt(
   i: number,
   barsArr: BarArrays,
   series: SeriesMap,
+  env: VarEnv | null,
 ): boolean {
-  const left = resolveOp(c.left, i, barsArr, series)
-  const right = resolveOp(c.right, i, barsArr, series)
+  const left = resolveOp(c.left, i, barsArr, series, env)
+  const right = resolveOp(c.right, i, barsArr, series, env)
   if (left == null || right == null) return false
   switch (c.op) {
     case 'gt':
@@ -119,15 +142,15 @@ function condAt(
       return left <= right
     case 'cross_up': {
       if (i === 0) return false
-      const lp = resolveOp(c.left, i - 1, barsArr, series)
-      const rp = resolveOp(c.right, i - 1, barsArr, series)
+      const lp = resolveOp(c.left, i - 1, barsArr, series, env)
+      const rp = resolveOp(c.right, i - 1, barsArr, series, env)
       if (lp == null || rp == null) return false
       return lp <= rp && left > right
     }
     case 'cross_down': {
       if (i === 0) return false
-      const lp = resolveOp(c.left, i - 1, barsArr, series)
-      const rp = resolveOp(c.right, i - 1, barsArr, series)
+      const lp = resolveOp(c.left, i - 1, barsArr, series, env)
+      const rp = resolveOp(c.right, i - 1, barsArr, series, env)
       if (lp == null || rp == null) return false
       return lp >= rp && left < right
     }
@@ -162,12 +185,15 @@ function ifLineTreeToBuilderExpr(node: IfLineNode): BuilderExpr | null {
   if (node.kind === 'atom') {
     return { join: 'and', parts: [node.cond] }
   }
+  if (node.kind === 'boolVar') return null
   // Flatten only when all children are atoms; otherwise keep a best-effort flat
   // view for UI/debug (evaluation uses the tree via resolveRule).
   if (node.parts.every((p) => p.kind === 'atom')) {
     return {
       join: node.join,
-      parts: node.parts.map((p) => (p as { kind: 'atom'; cond: BuilderCondition }).cond),
+      parts: node.parts.map(
+        (p) => (p as { kind: 'atom'; cond: BuilderCondition }).cond,
+      ),
     }
   }
   // Nested: flatten atoms in order with the top join (lossy) — callers that need
@@ -175,7 +201,7 @@ function ifLineTreeToBuilderExpr(node: IfLineNode): BuilderExpr | null {
   const atoms: BuilderCondition[] = []
   const walk = (n: IfLineNode) => {
     if (n.kind === 'atom') atoms.push(n.cond)
-    else n.parts.forEach(walk)
+    else if (n.kind === 'group') n.parts.forEach(walk)
   }
   walk(node)
   if (!atoms.length) return null
@@ -191,7 +217,9 @@ function isIfLineNode(p: unknown): p is IfLineNode {
     !!p &&
     typeof p === 'object' &&
     'kind' in p &&
-    ((p as IfLineNode).kind === 'atom' || (p as IfLineNode).kind === 'group')
+    ((p as IfLineNode).kind === 'atom' ||
+      (p as IfLineNode).kind === 'group' ||
+      (p as IfLineNode).kind === 'boolVar')
   )
 }
 
@@ -200,23 +228,33 @@ function evalRule(
   i: number,
   barsArr: BarArrays,
   series: SeriesMap,
+  env: VarEnv | null,
 ): boolean {
   if (!expr) return false
 
   if (isIfLineNode(expr)) {
-    if (expr.kind === 'atom') return condAt(expr.cond, i, barsArr, series)
+    if (expr.kind === 'atom') return condAt(expr.cond, i, barsArr, series, env)
+    if (expr.kind === 'boolVar') {
+      if (!env) return false
+      const off = Math.max(0, expr.offset ?? 0)
+      if (off === 0) return env.bool.get(expr.name) === true
+      const idx = i - off
+      if (idx < 0) return false
+      const arr = env.boolSeries.get(expr.name)
+      return arr?.[idx] === true
+    }
     if (!expr.parts.length) return false
     if (expr.join === 'or') {
-      return expr.parts.some((p) => evalRule(p, i, barsArr, series))
+      return expr.parts.some((p) => evalRule(p, i, barsArr, series, env))
     }
-    return expr.parts.every((p) => evalRule(p, i, barsArr, series))
+    return expr.parts.every((p) => evalRule(p, i, barsArr, series, env))
   }
 
   // Flat structured BuilderExpr
   if (!expr.parts.length) return false
   const check = (p: BuilderCondition | BuilderExpr) => {
-    if (isBuilderCondition(p)) return condAt(p, i, barsArr, series)
-    return evalRule(p, i, barsArr, series)
+    if (isBuilderCondition(p)) return condAt(p, i, barsArr, series, env)
+    return evalRule(p, i, barsArr, series, env)
   }
   if (expr.join === 'or') return expr.parts.some(check)
   return expr.parts.every(check)
@@ -227,9 +265,10 @@ function resolveRule(
   fallback: BuilderExpr | null,
   indicators: BuilderIndicator[],
   which: string,
+  byVar: VarKindMap = new Map(),
 ): EvalRule | null {
   if (ifLine?.trim()) {
-    const parsed = parseIfLineDetailed(ifLine, indicators)
+    const parsed = parseIfLineDetailed(ifLine, indicators, byVar)
     if (!parsed.ok) {
       throw new Error(`${which}: ${parsed.error}`)
     }
@@ -282,29 +321,46 @@ export function runBuilderSpec(
   const lows = barsArr.low
   const series = buildSeries(bars, spec.indicators)
 
+  const variables = spec.variables ?? []
+  const ordered = orderVariables(variables, spec.indicators)
+  if (!ordered.ok) throw new Error(ordered.error)
+  const compiled = compileVariables(variables, spec.indicators, ordered.order)
+  const byVar = compiled.kinds
+
+  const numSeries = new Map<string, (number | null)[]>()
+  const boolSeries = new Map<string, boolean[]>()
+  for (const [name, kind] of byVar) {
+    if (kind === 'num') numSeries.set(name, new Array(n).fill(null))
+    else boolSeries.set(name, new Array(n).fill(false))
+  }
+
   const longE = resolveRule(
     spec.rules.longIf,
     spec.rules.long,
     spec.indicators,
     'Entrada long',
+    byVar,
   )
   const shortE = resolveRule(
     spec.rules.shortIf,
     spec.rules.short,
     spec.indicators,
     'Entrada short',
+    byVar,
   )
   const exitLE = resolveRule(
     spec.rules.exitLongIf,
     spec.rules.exitLong,
     spec.indicators,
     'Saída long',
+    byVar,
   )
   const exitSE = resolveRule(
     spec.rules.exitShortIf,
     spec.rules.exitShort,
     spec.indicators,
     'Saída short',
+    byVar,
   )
 
   const tpR = spec.risk.takeProfitPct / 100
@@ -560,10 +616,33 @@ export function runBuilderSpec(
     const h = highs[i]
     const l = lows[i]
     const t = bars[i].time
-    const wantLong = evalRule(longE, i, barsArr, series)
-    const wantShort = evalRule(shortE, i, barsArr, series)
-    const exitLong = evalRule(exitLE, i, barsArr, series)
-    const exitShort = evalRule(exitSE, i, barsArr, series)
+    const env: VarEnv = {
+      bool: new Map(),
+      numSeries,
+      boolSeries,
+    }
+    // Evaluate named variables in dependency order for this bar
+    for (const name of ordered.order) {
+      const kind = byVar.get(name)
+      if (kind === 'num') {
+        const operand = compiled.nums.get(name)!
+        const v = resolveOp(operand, i, barsArr, series, env)
+        numSeries.get(name)![i] = v
+      } else if (kind === 'bool') {
+        const tree = compiled.bools.get(name)!
+        const b = evalRule(tree, i, barsArr, series, env)
+        env.bool.set(name, b)
+        boolSeries.get(name)![i] = b
+      }
+    }
+    for (const [name, kind] of byVar) {
+      if (kind === 'bool') env.bool.set(name, boolSeries.get(name)![i] === true)
+    }
+
+    const wantLong = evalRule(longE, i, barsArr, series, env)
+    const wantShort = evalRule(shortE, i, barsArr, series, env)
+    const exitLong = evalRule(exitLE, i, barsArr, series, env)
+    const exitShort = evalRule(exitSE, i, barsArr, series, env)
 
     if (!pos) {
       if (wantLong && canEnter(t)) {
