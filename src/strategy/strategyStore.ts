@@ -220,11 +220,38 @@ export function loadLibrary(): StrategyLibrary {
   }
 }
 
-export function saveLibrary(library: StrategyLibrary): void {
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+let pendingSave: StrategyLibrary | null = null
+
+function writeLibrary(library: StrategyLibrary): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(library))
   } catch {
     /* quota / private mode — ignore */
+  }
+}
+
+/** Persist strategy library (debounced — typing must not hit localStorage every key). */
+export function saveLibrary(library: StrategyLibrary): void {
+  pendingSave = library
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    const next = pendingSave
+    pendingSave = null
+    if (next) writeLibrary(next)
+  }, 400)
+}
+
+/** Flush a pending debounced save (e.g. beforeunload / tab close). */
+export function flushSaveLibrary(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  if (pendingSave) {
+    writeLibrary(pendingSave)
+    pendingSave = null
   }
 }
 

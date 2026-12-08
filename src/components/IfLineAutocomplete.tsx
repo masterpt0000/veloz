@@ -84,11 +84,19 @@ export function IfLineAutocomplete({
   const listRef = useRef<HTMLUListElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const suppressBlurRef = useRef(false)
+  const parentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const listId = useId()
 
   useEffect(() => {
     if (!focused) setDraft(external)
   }, [external, focused])
+
+  useEffect(
+    () => () => {
+      if (parentTimerRef.current) clearTimeout(parentTimerRef.current)
+    },
+    [],
+  )
 
   const validate = useCallback(
     (text: string) => {
@@ -163,15 +171,28 @@ export function IfLineAutocomplete({
     el?.scrollIntoView({ block: 'nearest' })
   }, [active, open])
 
-  function commitDraft(next: string) {
+  function pushParent(next: string, immediate = false) {
+    const value = next.trim() ? next : null
+    if (parentTimerRef.current) {
+      clearTimeout(parentTimerRef.current)
+      parentTimerRef.current = null
+    }
+    if (immediate) {
+      onChange(value)
+      return
+    }
+    parentTimerRef.current = setTimeout(() => onChange(value), 200)
+  }
+
+  function commitDraft(next: string, immediate = false) {
     setDraft(next)
-    onChange(next.trim() ? next : null)
+    pushParent(next, immediate)
   }
 
   function accept(item: FieldSuggestion | IdentSuggestion) {
     if (!ctx) return
     const { next, cursor: nextCursor } = applyCompletion(draft, ctx, item.insert)
-    commitDraft(next)
+    commitDraft(next, true)
     setOpen(false)
     setCtx(null)
     requestAnimationFrame(() => {
@@ -248,7 +269,7 @@ export function IfLineAutocomplete({
             setOpen(false)
             const next = draft.trim() ? draft : null
             setDraft(next ?? '')
-            onChange(next)
+            pushParent(draft, true)
           }}
           onChange={(e) => {
             const next = e.target.value

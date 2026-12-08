@@ -3,6 +3,7 @@
  * Lives inside the builder so params can be tuned without switching modes.
  */
 
+import { useEffect, useRef, useState } from 'react'
 import type { Timeframe } from '../types'
 import type {
   BuilderIndicator,
@@ -384,6 +385,7 @@ export function StrategyParamsEditor({
   )
 }
 
+/** Local draft + debounced commit — avoids lifting every keystroke to App. */
 function NumField({
   label,
   value,
@@ -399,6 +401,25 @@ function NumField({
   title?: string
   disabled?: boolean
 }) {
+  const [draft, setDraft] = useState(String(value))
+  const focusedRef = useRef(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    if (!focusedRef.current) setDraft(String(value))
+  }, [value])
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  function commit(raw: string) {
+    onChange(Number(raw) || 0)
+  }
+
   return (
     <label className="simple-field narrow" title={title}>
       <span>{label}</span>
@@ -406,9 +427,26 @@ function NumField({
         type="number"
         step={step}
         min={0}
-        value={value}
+        value={draft}
         disabled={disabled}
-        onChange={(e) => onChange(Number(e.target.value) || 0)}
+        onFocus={() => {
+          focusedRef.current = true
+        }}
+        onChange={(e) => {
+          const next = e.target.value
+          setDraft(next)
+          if (timerRef.current) clearTimeout(timerRef.current)
+          timerRef.current = setTimeout(() => commit(next), 200)
+        }}
+        onBlur={() => {
+          focusedRef.current = false
+          if (timerRef.current) {
+            clearTimeout(timerRef.current)
+            timerRef.current = null
+          }
+          commit(draft)
+          setDraft(String(Number(draft) || 0))
+        }}
       />
     </label>
   )

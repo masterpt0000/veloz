@@ -1198,10 +1198,15 @@ function debugEvalRule(
   }
 }
 
-/** Prepared explain context — reused across crosshair moves for the same bars/spec. */
+/** Prepared explain context — reused across crosshair moves / unrelated edits. */
 type ExplainContext = {
   bars: Bar[]
-  specKey: string
+  /** Indicators + regimes + variables — rebuild series when this changes. */
+  seriesKey: string
+  /** Entry/exit rules — recompile trees without rebuilding series. */
+  rulesKey: string
+  /** Session filter fields only (risk edits must not invalidate). */
+  sessionKey: string
   barsArr: BarArrays
   series: SeriesMap
   regimes: RegimeSeriesMap
@@ -1221,14 +1226,100 @@ type ExplainContext = {
 
 let explainCtx: ExplainContext | null = null
 
-function explainSpecKey(spec: VelozBuilderSpec): string {
-  return JSON.stringify(spec)
+function seriesPrepKey(spec: VelozBuilderSpec): string {
+  return JSON.stringify({
+    indicators: spec.indicators,
+    regimes: spec.regimes ?? [],
+    variables: spec.variables ?? [],
+  })
+}
+
+function rulesPrepKey(spec: VelozBuilderSpec): string {
+  return JSON.stringify({
+    rules: spec.rules,
+    indIds: spec.indicators.map((i) => i.id),
+    regimeIds: (spec.regimes ?? []).map((r) => r.id),
+  })
+}
+
+function sessionPrepKey(spec: VelozBuilderSpec): string {
+  const p = spec.position
+  return JSON.stringify({
+    timezone: p.timezone,
+    weekdays: p.weekdays,
+    sessionEnabled: p.sessionEnabled,
+    sessionStartMin: p.sessionStartMin,
+    sessionEndMin: p.sessionEndMin,
+  })
+}
+
+function compileExplainRules(
+  spec: VelozBuilderSpec,
+  byVar: VarKindMap,
+): Pick<ExplainContext, 'longE' | 'shortE' | 'exitLE' | 'exitSE'> {
+  const regimeList = spec.regimes ?? []
+  return {
+    longE: resolveRule(
+      spec.rules.longIf,
+      spec.rules.long,
+      spec.indicators,
+      'Entrada long',
+      byVar,
+      regimeList,
+    ),
+    shortE: resolveRule(
+      spec.rules.shortIf,
+      spec.rules.short,
+      spec.indicators,
+      'Entrada short',
+      byVar,
+      regimeList,
+    ),
+    exitLE: resolveRule(
+      spec.rules.exitLongIf,
+      spec.rules.exitLong,
+      spec.indicators,
+      'Saída long',
+      byVar,
+      regimeList,
+    ),
+    exitSE: resolveRule(
+      spec.rules.exitShortIf,
+      spec.rules.exitShort,
+      spec.indicators,
+      'Saída short',
+      byVar,
+      regimeList,
+    ),
+  }
 }
 
 function getExplainContext(bars: Bar[], rawSpec: unknown): ExplainContext {
   const spec = normalizeBuilderSpec(rawSpec)
-  const key = explainSpecKey(spec)
-  if (explainCtx && explainCtx.bars === bars && explainCtx.specKey === key) {
+  const seriesKey = seriesPrepKey(spec)
+  const rulesKey = rulesPrepKey(spec)
+  const sessionKey = sessionPrepKey(spec)
+
+  if (
+    explainCtx &&
+    explainCtx.bars === bars &&
+    explainCtx.seriesKey === seriesKey
+  ) {
+    if (explainCtx.rulesKey !== rulesKey) {
+      const rules = compileExplainRules(spec, explainCtx.byVar)
+      explainCtx = {
+        ...explainCtx,
+        rulesKey,
+        ...rules,
+      }
+    }
+    if (explainCtx.sessionKey !== sessionKey) {
+      explainCtx = {
+        ...explainCtx,
+        sessionKey,
+        posCfg: spec.position,
+      }
+    }
     return explainCtx
   }
 
@@ -1261,42 +1352,13 @@ function getExplainContext(bars: Bar[], rawSpec: unknown): ExplainContext {
     else boolMap.set(name, new Array(n).fill(false))
   }
 
-  const longE = resolveRule(
-    spec.rules.longIf,
-    spec.rules.long,
-    spec.indicators,
-    'Entrada long',
-    byVar,
-    regimeList,
-  )
-  const shortE = resolveRule(
-    spec.rules.shortIf,
-    spec.rules.short,
-    spec.indicators,
-    'Entrada short',
-    byVar,
-    regimeList,
-  )
-  const exitLE = resolveRule(
-    spec.rules.exitLongIf,
-    spec.rules.exitLong,
-    spec.indicators,
-    'Saída long',
-    byVar,
-    regimeList,
-  )
-  const exitSE = resolveRule(
-    spec.rules.exitShortIf,
-    spec.rules.exitShort,
-    spec.indicators,
-    'Saída short',
-    byVar,
-    regimeList,
-  )
+  const rules = compileExplainRules(spec, byVar)
 
   explainCtx = {
     bars,
-    specKey: key,
+    seriesKey,
+    rulesKey,
+    sessionKey,
     barsArr,
     series,
     regimes,
@@ -1306,10 +1368,7 @@ function getExplainContext(bars: Bar[], rawSpec: unknown): ExplainContext {
     numSeries,
     boolSeries: boolMap,
     filledUntil: -1,
-    longE,
-    shortE,
-    exitLE,
-    exitSE,
+    ...rules,
     posCfg: spec.position,
   }
   return explainCtx
