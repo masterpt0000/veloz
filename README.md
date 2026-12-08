@@ -198,3 +198,21 @@ Runs on the same Docker Compose stack on m4st3r. The Veloz SPA talks to `live-ap
 4. In Veloz open **Live trade (LAN)**, paste `LIVE_API_KEY`, pick sizing, and **Arrancar bot** for the active builder / RCI+DCA strategy on the current symbol×TF.
 
 Entry uses LIMIT at bid/ask (maker); close uses LIMIT reduceOnly with optional MARKET fallback. Multiple bots can run at once (different symbols / timeframes).
+
+Live-api (header `X-API-Key: <LIVE_API_KEY>` except `/health`):
+
+```
+GET  /health
+GET  /account
+GET  /bots                         # list + compact stats / position
+GET  /summary                      # aggregate PnL / win-rate across bots
+POST /bots
+GET  /bots/{id}
+GET  /bots/{id}/detail             # trades, orders, equity, events, position, PnL
+                                 # ?tradesLimit=&ordersLimit=&eventsLimit=&equityLimit=
+                                 # (bounded; defaults ≤100 / ≤100 / ≤50 / ≤300)
+PATCH /bots/{id}
+DELETE /bots/{id}                  # 204
+```
+
+Dry-run and live fills are persisted on the host (`STATE_PATH`); click a bot in **Live trade** for the detail view. After pulling this change on m4st3r: `docker compose up -d --build`.

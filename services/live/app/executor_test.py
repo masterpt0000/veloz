@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock
 
-from .binance_client import BinanceFuturesClient
+from app.binance_client import BinanceFuturesClient
 
 
 class RoundHelpersTest(unittest.TestCase):

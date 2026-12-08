@@ -7,13 +7,14 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import bots as bot_store
 from .binance_client import client
 from .config import settings
+from .ledger import clamp_limit
 from .runner import start_runner, stop_runner
 
 logging.basicConfig(
@@ -119,6 +120,12 @@ def list_bots(_: None = Depends(require_api_key)) -> dict[str, Any]:
     return {"bots": [b.public_dict() for b in bot_store.list_bots()]}
 
 
+@app.get("/summary")
+def summary(_: None = Depends(require_api_key)) -> dict[str, Any]:
+    """Aggregated PnL / win-rate across all bots (bounded list payload)."""
+    return bot_store.aggregate_summary()
+
+
 @app.post("/bots", status_code=201)
 def create_bot(
     body: BotCreateRequest,
@@ -148,6 +155,50 @@ def get_bot(bot_id: str, _: None = Depends(require_api_key)) -> dict[str, Any]:
     if not bot:
         raise HTTPException(status_code=404, detail="bot not found")
     return bot.public_dict()
+
+
+@app.get("/bots/{bot_id}/detail")
+def get_bot_detail(
+    bot_id: str,
+    _: None = Depends(require_api_key),
+    trades_limit: Annotated[int | None, Query(alias="tradesLimit")] = None,
+    orders_limit: Annotated[int | None, Query(alias="ordersLimit")] = None,
+    events_limit: Annotated[int | None, Query(alias="eventsLimit")] = None,
+    equity_limit: Annotated[int | None, Query(alias="equityLimit")] = None,
+) -> dict[str, Any]:
+    """Per-bot trades, orders, events, equity curve, position, and PnL stats."""
+    bot = bot_store.get_bot(bot_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="bot not found")
+    mark: float | None = None
+    try:
+        mark = client.mark_price(bot.symbol)
+    except Exception:  # noqa: BLE001
+        mark = None
+    return bot_store.detail_dict(
+        bot,
+        trades_limit=clamp_limit(
+            trades_limit,
+            default=min(100, settings.max_trades_query),
+            maximum=settings.max_trades_query,
+        ),
+        orders_limit=clamp_limit(
+            orders_limit,
+            default=min(100, settings.max_orders_query),
+            maximum=settings.max_orders_query,
+        ),
+        events_limit=clamp_limit(
+            events_limit,
+            default=min(50, settings.max_events_query),
+            maximum=settings.max_events_query,
+        ),
+        equity_limit=clamp_limit(
+            equity_limit,
+            default=min(300, settings.max_equity_query),
+            maximum=settings.max_equity_query,
+        ),
+        mark_price=mark,
+    )
 
 
 @app.patch("/bots/{bot_id}")

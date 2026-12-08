@@ -102,27 +102,51 @@ async def tick_bot(bot: bot_store.BotConfig) -> None:
         dry_run = bot.mode != "live" or not settings.allow_live
         notional = resolve_notional(bot)
         # Run blocking executor in a thread.
-        tracked = await asyncio.to_thread(
+        open_qty = None
+        if bot.position and bot.position.get("qty") is not None:
+            try:
+                open_qty = float(bot.position["qty"])
+            except (TypeError, ValueError):
+                open_qty = None
+        result = await asyncio.to_thread(
             reconcile_to_desired,
             bot.symbol,
             desired,  # type: ignore[arg-type]
             notional_usdt=notional,
             dry_run=dry_run,
             tracked_side=bot.tracked_side,  # type: ignore[arg-type]
+            open_qty=open_qty,
         )
+        tracked = result.tracked_side
         prev = bot.tracked_side
+        for fill in result.fills:
+            bot_store.apply_fill(
+                bot.id,
+                kind=fill.kind,
+                side=fill.side,
+                price=fill.price,
+                qty=fill.qty,
+                order_type=fill.order_type,
+                reason=fill.reason,
+                dry_run=fill.dry_run,
+                status=fill.status,
+                mark_price=result.mark_price or None,
+            )
+        if result.mark_price > 0:
+            bot_store.mark_position(bot.id, result.mark_price)
         bot_store.set_eval(
             bot.id,
             desired=desired,  # type: ignore[arg-type]
             tracked_side=tracked,  # type: ignore[arg-type]
             error=None,
         )
-        if tracked != prev or desired != bot.desired:
+        if tracked != prev or desired != bot.desired or result.fills:
             bot_store.append_event(
                 bot.id,
                 f"desired={desired} tracked={tracked} dry_run={dry_run} notional≈{notional:.2f}",
                 desired=desired,
                 tracked=tracked,
+                fills=len(result.fills),
             )
     except Exception as exc:  # noqa: BLE001
         log.exception("bot %s tick failed", bot.id)
