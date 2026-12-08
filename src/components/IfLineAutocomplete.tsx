@@ -12,6 +12,7 @@ import {
 } from 'react'
 import type {
   BuilderIndicator,
+  BuilderRegime,
   BuilderVariable,
 } from '../strategy/builderSpec'
 import { orderVariables } from '../strategy/builderVariables'
@@ -35,6 +36,8 @@ interface IfLineAutocompleteProps {
   indicators: BuilderIndicator[]
   /** Named variables available in this expression. */
   variables?: BuilderVariable[]
+  /** Named regimes (`r1.trend == "lateral"`). */
+  regimes?: BuilderRegime[]
   /** When editing a variable RHS, validate as bool or numeric expr. */
   mode?: 'condition' | 'variable-rhs'
   label?: string
@@ -48,11 +51,12 @@ function isField(item: FieldSuggestion | IdentSuggestion): item is FieldSuggesti
 function kindsFor(
   variables: BuilderVariable[],
   indicators: BuilderIndicator[],
+  regimes: BuilderRegime[] = [],
 ): VarKindMap {
   const ordered = orderVariables(variables, indicators)
   if (!ordered.ok) return new Map()
   try {
-    return compileVariables(variables, indicators, ordered.order).kinds
+    return compileVariables(variables, indicators, ordered.order, regimes).kinds
   } catch {
     return new Map()
   }
@@ -63,9 +67,10 @@ export function IfLineAutocomplete({
   onChange,
   indicators,
   variables = [],
+  regimes = [],
   mode = 'condition',
   label = 'If-line (opcional, estilo backtest)',
-  placeholder = 'ex.: ema > ema[1] and close > close[1]',
+  placeholder = 'ex.: ema > ema[1] and close > close[1] · r1.trend == "lateral"',
 }: IfLineAutocompleteProps) {
   const external = value ?? ''
   const [draft, setDraft] = useState(external)
@@ -101,22 +106,28 @@ export function IfLineAutocomplete({
         const known = kindsFor(
           variables.filter((v) => v.expr.trim() && v.name.trim()),
           indicators,
+          regimes,
         )
-        const r = parseVariableExpr(trimmed, indicators, known)
+        const r = parseVariableExpr(trimmed, indicators, known, regimes)
         setParseError(r.ok ? null : r.error)
         return
       }
       let byVar: VarKindMap = new Map()
       try {
-        byVar = compileVariables(variables, indicators, ordered.order).kinds
+        byVar = compileVariables(
+          variables,
+          indicators,
+          ordered.order,
+          regimes,
+        ).kinds
       } catch (err) {
         setParseError(err instanceof Error ? err.message : 'Erro nas variáveis')
         return
       }
-      const r = parseIfLineDetailed(trimmed, indicators, byVar)
+      const r = parseIfLineDetailed(trimmed, indicators, byVar, regimes)
       setParseError(r.ok ? null : r.error)
     },
-    [indicators, variables, mode],
+    [indicators, variables, regimes, mode],
   )
 
   useEffect(() => {
@@ -126,19 +137,25 @@ export function IfLineAutocomplete({
   const refresh = useCallback(
     (text: string, caret: number) => {
       const names = variables.map((v) => v.name).filter(Boolean)
-      const next = analyzeIfLineCompletion(text, caret, indicators, names)
+      const next = analyzeIfLineCompletion(
+        text,
+        caret,
+        indicators,
+        names,
+        regimes,
+      )
       setCtx(next)
       setOpen(!!next && next.items.length > 0)
       setActive(0)
     },
-    [indicators, variables],
+    [indicators, variables, regimes],
   )
 
   // Recompute when indicator list changes while focused
   useEffect(() => {
     if (!focused) return
     refresh(draft, cursor)
-  }, [indicators, focused, draft, cursor, refresh])
+  }, [indicators, regimes, focused, draft, cursor, refresh])
 
   useLayoutEffect(() => {
     if (!open || !listRef.current) return

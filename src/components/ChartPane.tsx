@@ -25,6 +25,11 @@ import type {
   Signal,
 } from '../types'
 
+export interface RegimeShadeBand {
+  time: number
+  color: string
+}
+
 interface ChartPaneProps {
   bars: Bar[]
   signals: Signal[]
@@ -40,6 +45,8 @@ interface ChartPaneProps {
   theme?: ThemeMode
   /** Live values under the crosshair (legend sync). */
   onCrosshair?: (snap: CrosshairSnapshot | null) => void
+  /** Optional per-bar background tint (regime shading). */
+  regimeShades?: RegimeShadeBand[]
 }
 
 type AnySeries = ISeriesApi<'Line'> | ISeriesApi<'Histogram'>
@@ -111,6 +118,35 @@ function snapshotAt(
   }
 }
 
+function buildShadeRuns(
+  shades: RegimeShadeBand[] | undefined,
+  bars: Bar[],
+): Array<{ startPct: number; widthPct: number; color: string }> {
+  if (!shades?.length || !bars.length) return []
+  const byTime = new Map(shades.map((s) => [s.time, s.color]))
+  const runs: Array<{ startPct: number; widthPct: number; color: string }> = []
+  let runStart = 0
+  let runColor: string | null = null
+  const flush = (end: number) => {
+    if (!runColor || end <= runStart) return
+    runs.push({
+      startPct: (runStart / bars.length) * 100,
+      widthPct: ((end - runStart) / bars.length) * 100,
+      color: runColor,
+    })
+  }
+  for (let i = 0; i < bars.length; i++) {
+    const c = byTime.get(bars[i].time) ?? null
+    if (c !== runColor) {
+      flush(i)
+      runStart = i
+      runColor = c
+    }
+  }
+  flush(bars.length)
+  return runs
+}
+
 export function ChartPane({
   bars,
   signals,
@@ -121,6 +157,7 @@ export function ChartPane({
   separateStretch = 1,
   theme = 'light',
   onCrosshair,
+  regimeShades,
 }: ChartPaneProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -521,8 +558,25 @@ export function ChartPane({
     }
   }, [bars, indicators])
 
+  const shadeRuns = buildShadeRuns(regimeShades, bars)
+
   return (
     <div className="chart-pane-wrap">
+      {shadeRuns.length > 0 && (
+        <div className="chart-regime-shades" aria-hidden>
+          {shadeRuns.map((r, i) => (
+            <span
+              key={`${r.startPct}-${i}`}
+              className="chart-regime-shade"
+              style={{
+                left: `${r.startPct}%`,
+                width: `${r.widthPct}%`,
+                background: r.color,
+              }}
+            />
+          ))}
+        </div>
+      )}
       <div
         className="chart-pane"
         ref={containerRef}

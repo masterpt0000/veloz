@@ -15,6 +15,19 @@ import {
 } from './indicators/meta'
 import { normalizeVariables } from './builderVariables'
 import { normalizeIndicatorSource } from './indicatorSources'
+import {
+  normalizeRegimes,
+  type BuilderRegime,
+} from './regime'
+export type { BuilderRegime } from './regime'
+export {
+  defaultBuilderRegime,
+  TREND_LABELS,
+  VOL_LABELS,
+  type RegimeMethod,
+  type TrendLabel,
+  type VolLabel,
+} from './regime'
 
 export type { BuilderIndicatorKind, BuilderOutputKey }
 export { BUILDER_KIND_LABELS, BUILDER_INDICATOR_KINDS, INDICATOR_META }
@@ -59,6 +72,8 @@ export type BuilderOp =
   | 'lt'
   | 'ge'
   | 'le'
+  | 'eq'
+  | 'ne'
 
 export type BarField = 'open' | 'high' | 'low' | 'close' | 'volume'
 
@@ -108,6 +123,17 @@ export type BuilderOperand =
       type: 'call'
       name: string
       args: BuilderOperand[]
+    }
+  | {
+      type: 'string'
+      value: string
+    }
+  | {
+      type: 'regime'
+      ref: string
+      /** `trend` | `vol` */
+      field: 'trend' | 'vol'
+      offset?: number
     }
 
 /** Named expression reusable in entry/exit if-lines (`trend = ema > ema[1]`). */
@@ -234,6 +260,11 @@ export interface VelozBuilderSpec {
   indicators: BuilderIndicator[]
   /** Named expressions shared by entry/exit if-lines (default []). */
   variables?: BuilderVariable[]
+  /**
+   * Named regime definitions (like indicators). Reference as `r1.trend == "lateral"`.
+   * Default [] — existing strategies unchanged.
+   */
+  regimes?: BuilderRegime[]
   rules: BuilderRules
   risk: BuilderRisk
   position: BuilderPosition
@@ -246,6 +277,8 @@ export const BUILDER_OP_LABELS: Record<BuilderOp, string> = {
   lt: '<',
   ge: '≥',
   le: '≤',
+  eq: '==',
+  ne: '!=',
 }
 
 const COLORS = ['#0369a1', '#d97706', '#7c3aed', '#0f766e', '#c2410c', '#2563eb']
@@ -340,6 +373,7 @@ export function defaultBuilderSpec(name = 'Nova estratégia (builder)'): VelozBu
     name,
     indicators: [emaFast, emaSlow, rsi],
     variables: [],
+    regimes: [],
     rules: {
       long: {
         join: 'and',
@@ -396,6 +430,12 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
   const position =
     o.position && typeof o.position === 'object' ? o.position : base.position
 
+  const indIds = new Set(indicators.map((i) => i.id))
+  const regimes = normalizeRegimes(
+    (o as { regimes?: unknown }).regimes,
+    indIds,
+  )
+
   return {
     version: 1,
     // Keep trailing spaces while typing; only fall back when the name is blank.
@@ -403,6 +443,7 @@ export function normalizeBuilderSpec(raw: unknown): VelozBuilderSpec {
       typeof o.name === 'string' && o.name.trim() ? o.name : base.name,
     indicators,
     variables: normalizeVariables(o.variables, indicators),
+    regimes,
     rules: {
       long: normalizeExpr(rules.long),
       short: normalizeExpr(rules.short),
@@ -499,6 +540,7 @@ export function renameBuilderIndicatorRefs(
       return { ...op, args: op.args.map(renameOperand) }
     }
     if (op.type === 'indicator' && op.ref === from) return { ...op, ref: to }
+    if (op.type === 'regime' && op.ref === from) return { ...op, ref: to }
     return op
   }
 
