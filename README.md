@@ -39,6 +39,8 @@ Quoted or bare labels work (`high` as a vol label is allowed after `==`). Autoco
 |---|---|---|
 | `timescaledb` | `127.0.0.1:5432` | Postgres + Timescale hypertable `candles_1m` (loopback only) |
 | `candles-api` | `8080` | FastAPI: chart reads, symbol coverage, backfill jobs, daily sync + optional Binance poller |
+| `live-signal` | _(internal 8082)_ | Evaluate builder / RCI+DCA desired side (not published to LAN) |
+| `live-api` | `8081` | Live/dry-run bots → Binance USDT-M LIMIT maker path; Binance keys stay on host |
 
 ### Run on Ubuntu (e.g. m4st3r)
 
@@ -183,3 +185,16 @@ VITE_CANDLES_API_URL=http://192.168.1.216:8080
 Restart `npm run dev` (or rebuild). Open **Dados BD**, paste the API key, Guardar. Symbol ids such as `BTCUSDT` must match ingested Binance symbols.
 
 **LAN note:** `192.168.1.216:8080` is only reachable on Tiago’s home LAN. From outside the LAN use a tunnel/VPN, or run Veloz locally against the API.
+
+---
+
+## Live trading (Binance USDT-M futures)
+
+Runs on the same Docker Compose stack on m4st3r. The Veloz SPA talks to `live-api` with `LIVE_API_KEY` (sessionStorage). **Binance API key/secret never enter the browser.**
+
+1. In `.env` set `LIVE_API_KEY`, optionally `BINANCE_API_KEY` / `BINANCE_API_SECRET`.
+2. Keep `ALLOW_LIVE=0` and use **dry-run** bots until you are ready; then `ALLOW_LIVE=1` and start a bot in mode `live`.
+3. `docker compose up -d --build`
+4. In Veloz open **Live trade (LAN)**, paste `LIVE_API_KEY`, pick sizing, and **Arrancar bot** for the active builder / RCI+DCA strategy on the current symbol×TF.
+
+Entry uses LIMIT at bid/ask (maker); close uses LIMIT reduceOnly with optional MARKET fallback. Multiple bots can run at once (different symbols / timeframes).

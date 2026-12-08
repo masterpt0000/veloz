@@ -845,5 +845,6 @@ export function simulateRciDca(
     indicators,
     durationMs: performance.now() - started,
     barCount: n,
+    openSide: state.side,
   }
 }

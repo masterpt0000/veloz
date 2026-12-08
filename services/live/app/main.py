@@ -1,0 +1,193 @@
+"""HTTP API for Veloz live trading (LAN). Keys stay server-side."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
+
+import uvicorn
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
+from . import bots as bot_store
+from .binance_client import client
+from .config import settings
+from .runner import start_runner, stop_runner
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+log = logging.getLogger("live.api")
+
+
+class HealthResponse(BaseModel):
+    status: str
+    dryRunDefault: bool
+    allowLive: bool
+    binanceConfigured: bool
+    botCount: int
+
+
+class BotCreateRequest(BaseModel):
+    name: str = ""
+    symbol: str
+    timeframe: Literal["1m", "5m", "15m", "1h", "4h", "1D"]
+    engine: Literal["builder", "rci_dca"]
+    builtinParams: dict[str, Any] = Field(default_factory=dict)
+    mode: Literal["dry_run", "live"] = "dry_run"
+    sizingMode: Literal["pct_equity", "fixed_usdt"] = "fixed_usdt"
+    sizingValue: float = 50
+    strategyName: str = ""
+
+
+class BotPatchRequest(BaseModel):
+    name: str | None = None
+    enabled: bool | None = None
+    mode: Literal["dry_run", "live"] | None = None
+    sizingMode: Literal["pct_equity", "fixed_usdt"] | None = None
+    sizingValue: float | None = None
+
+
+class AccountResponse(BaseModel):
+    configured: bool
+    availableUsdt: float | None = None
+    note: str | None = None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    bot_store.load_state()
+    start_runner()
+    log.info(
+        "live-api ready allow_live=%s dry_default=%s",
+        settings.allow_live,
+        settings.default_dry_run,
+    )
+    yield
+    await stop_runner()
+
+
+app = FastAPI(title="Veloz Live API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "X-API-Key"],
+)
+
+
+def require_api_key(
+    x_api_key: Annotated[str | None, Header()] = None,
+) -> None:
+    if not x_api_key or x_api_key != settings.live_api_key:
+        raise HTTPException(status_code=401, detail="invalid or missing X-API-Key")
+
+
+@app.get("/health", response_model=HealthResponse)
+def health() -> HealthResponse:
+    """Minimal health — no symbol lists or exception text."""
+    return HealthResponse(
+        status="ok",
+        dryRunDefault=settings.default_dry_run,
+        allowLive=settings.allow_live,
+        binanceConfigured=client.configured,
+        botCount=len(bot_store.list_bots()),
+    )
+
+
+@app.get("/account", response_model=AccountResponse)
+def account(_: None = Depends(require_api_key)) -> AccountResponse:
+    if not client.configured:
+        return AccountResponse(
+            configured=False,
+            note="Set BINANCE_API_KEY / BINANCE_API_SECRET on the live-api host.",
+        )
+    try:
+        bal = client.balance_usdt()
+        return AccountResponse(configured=True, availableUsdt=bal)
+    except Exception:  # noqa: BLE001
+        # Do not echo exchange exception text to clients.
+        raise HTTPException(status_code=502, detail="binance account unavailable") from None
+
+
+@app.get("/bots")
+def list_bots(_: None = Depends(require_api_key)) -> dict[str, Any]:
+    return {"bots": [b.public_dict() for b in bot_store.list_bots()]}
+
+
+@app.post("/bots", status_code=201)
+def create_bot(
+    body: BotCreateRequest,
+    _: None = Depends(require_api_key),
+) -> dict[str, Any]:
+    try:
+        bot = bot_store.create_bot(
+            name=body.name or body.strategyName or body.symbol,
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            engine=body.engine,
+            builtin_params=body.builtinParams,
+            mode=body.mode,
+            sizing_mode=body.sizingMode,
+            sizing_value=body.sizingValue,
+            strategy_name=body.strategyName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    bot_store.append_event(bot.id, "created")
+    return bot.public_dict()
+
+
+@app.get("/bots/{bot_id}")
+def get_bot(bot_id: str, _: None = Depends(require_api_key)) -> dict[str, Any]:
+    bot = bot_store.get_bot(bot_id)
+    if not bot:
+        raise HTTPException(status_code=404, detail="bot not found")
+    return bot.public_dict()
+
+
+@app.patch("/bots/{bot_id}")
+def patch_bot(
+    bot_id: str,
+    body: BotPatchRequest,
+    _: None = Depends(require_api_key),
+) -> dict[str, Any]:
+    try:
+        bot = bot_store.update_bot(
+            bot_id,
+            name=body.name,
+            enabled=body.enabled,
+            mode=body.mode,
+            sizing_mode=body.sizingMode,
+            sizing_value=body.sizingValue,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="bot not found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return bot.public_dict()
+
+
+@app.delete("/bots/{bot_id}", status_code=204)
+def remove_bot(bot_id: str, _: None = Depends(require_api_key)) -> None:
+    try:
+        bot_store.delete_bot(bot_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="bot not found") from None
+
+
+def main() -> None:
+    uvicorn.run(
+        "app.main:app",
+        host=settings.host,
+        port=settings.port,
+        reload=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

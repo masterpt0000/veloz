@@ -13,6 +13,7 @@ import { IndicatorLegend } from './components/IndicatorLegend'
 import { LayoutPresetSelect } from './components/LayoutPresetSelect'
 import { CompareRunsPanel } from './components/CompareRunsPanel'
 import { ConditionDebugPanel } from './components/ConditionDebugPanel'
+import { LiveTradePanel } from './components/LiveTradePanel'
 import { MultiScanPanel } from './components/MultiScanPanel'
 import { OptimizePanel } from './components/OptimizePanel'
 import { ResultsPanel } from './components/ResultsPanel'
@@ -1144,6 +1145,25 @@ export default function App() {
               setSymbolId(nextSymbolId)
               setTimeframe(nextTf)
               setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
+            }}
+          />
+          <LiveTradePanel
+            symbolId={symbol.id}
+            timeframe={timeframe}
+            resolveRun={() => {
+              const builtinParams =
+                active.engine === 'rci_dca'
+                  ? active.rciDcaParams
+                  : active.engine === 'builder'
+                    ? (active.builderSpec ?? builderSpec)
+                    : undefined
+              return {
+                engine: active.engine,
+                builtinParams: builtinParams as
+                  | Record<string, unknown>
+                  | undefined,
+                strategyName: active.name,
+              }
             }}
           />
           <ResultsPanel
