@@ -3,24 +3,30 @@
  * Field insert names are what parseSimpleIfLine accepts (canonical + aliases).
  */
 
-import type { BuilderIndicator } from './builderSpec'
+import type { BuilderIndicator, BuilderRegime } from './builderSpec'
 import type { BuilderIndicatorKind, BuilderOutputKey } from './indicators/meta'
 import { BUILDER_INDICATOR_KINDS, INDICATOR_META } from './indicators/meta'
 import { IF_LINE_FUNCTIONS } from './ifLineFunctions'
+import { TREND_LABELS, VOL_LABELS } from './regime'
 
 export interface FieldSuggestion {
   /** Text inserted after `id.` */
   insert: string
-  /** Canonical pack key used by the engine. */
-  outputKey: BuilderOutputKey
+  /** Canonical pack key used by the engine (or regime field name). */
+  outputKey: BuilderOutputKey | string
   description: string
 }
 
 export interface IdentSuggestion {
   insert: string
   description: string
-  kind: 'builtin' | 'indicator' | 'variable'
+  kind: 'builtin' | 'indicator' | 'variable' | 'regime' | 'regimeValue'
 }
+
+export const REGIME_FIELD_SUGGESTIONS: FieldSuggestion[] = [
+  { insert: 'trend', outputKey: 'trend', description: 'Regime de tendência' },
+  { insert: 'vol', outputKey: 'vol', description: 'Regime de volatilidade' },
+]
 
 /** Built-in bar series available in if-lines. */
 export const BUILTIN_IDENTIFIERS: IdentSuggestion[] = [
@@ -150,7 +156,7 @@ export function resolveFieldAlias(
   if (catalog) {
     const lower = raw.toLowerCase()
     const hit = catalog.find((f) => f.insert.toLowerCase() === lower)
-    if (hit) return hit.outputKey
+    if (hit) return hit.outputKey as BuilderOutputKey
   }
   if (kind) {
     const metaOuts = INDICATOR_META[kind].outputs.map((o) => o.key)
@@ -175,7 +181,7 @@ export function fieldsForKind(kind: BuilderIndicatorKind): FieldSuggestion[] {
 /** Unique output keys declared for a kind (for drift tests vs compute pack). */
 export function uniqueOutputKeys(kind: BuilderIndicatorKind): BuilderOutputKey[] {
   const keys = new Set<BuilderOutputKey>()
-  for (const f of FIELD_CATALOG[kind]) keys.add(f.outputKey)
+  for (const f of FIELD_CATALOG[kind]) keys.add(f.outputKey as BuilderOutputKey)
   return [...keys]
 }
 
@@ -207,12 +213,44 @@ export function analyzeIfLineCompletion(
   cursor: number,
   indicators: BuilderIndicator[],
   variableNames: string[] = [],
+  regimes: BuilderRegime[] = [],
 ): CompletionContext | null {
   const end = Math.max(0, Math.min(cursor, text.length))
-  // Walk back over identifier chars
+  // Walk back over identifier chars (and quote insides for string values)
   let i = end
   while (i > 0 && ID_CHAR.test(text[i - 1])) i -= 1
   const token = text.slice(i, end)
+
+  // Value mode after `r1.trend == ` / `r1.vol != "`
+  {
+    const beforeEq = text.slice(0, i).match(
+      /([A-Za-z_][A-Za-z0-9_]*)\.(trend|vol)\s*(?:==|!=)\s*"?$/i,
+    )
+    if (beforeEq) {
+      const field = beforeEq[2].toLowerCase()
+      const labels =
+        field === 'trend'
+          ? TREND_LABELS
+          : VOL_LABELS
+      const q = token.toLowerCase()
+      const items: IdentSuggestion[] = labels
+        .filter((l) => !q || l.startsWith(q))
+        .map((l) => ({
+          insert: `"${l}"`,
+          description: `Rótulo de ${field}`,
+          kind: 'regimeValue' as const,
+        }))
+      if (items.length) {
+        return {
+          mode: 'ident',
+          start: i,
+          end,
+          query: token,
+          items,
+        }
+      }
+    }
+  }
 
   // Field mode: …id.partial
   if (i > 0 && text[i - 1] === '.') {
@@ -224,6 +262,21 @@ export function analyzeIfLineCompletion(
     while (idStart > 0 && ID_CHAR.test(text[idStart - 1])) idStart -= 1
     const indicatorId = text.slice(idStart, idEnd)
     if (!indicatorId) return null
+    const regime = regimes.find((r) => r.id === indicatorId)
+    if (regime) {
+      const q = token.toLowerCase()
+      const items = REGIME_FIELD_SUGGESTIONS.filter(
+        (f) => !q || f.insert.toLowerCase().startsWith(q),
+      )
+      return {
+        mode: 'field',
+        start: i,
+        end,
+        query: token,
+        indicatorId,
+        items,
+      }
+    }
     const indicator = indicators.find((ind) => ind.id === indicatorId)
     if (!indicator) return null
     const fields = fieldsForKind(indicator.kind)
@@ -266,6 +319,11 @@ export function analyzeIfLineCompletion(
       insert: ind.id,
       description: `${INDICATOR_META[ind.kind].label} · ${ind.label}`,
       kind: 'indicator' as const,
+    })),
+    ...regimes.map((r) => ({
+      insert: r.id,
+      description: `Regime ${r.method} · ${r.label}`,
+      kind: 'regime' as const,
     })),
     ...variableNames.map((name) => ({
       insert: name,

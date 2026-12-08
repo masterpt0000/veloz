@@ -692,6 +692,126 @@ html[data-theme='dark'] .ifline-ac-insert {
   flex-direction: column;
 }
 
+.section-label-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chart-regime-shades {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.chart-regime-shade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: block;
+}
+
+.chart-pane-wrap > .chart-pane {
+  position: relative;
+  z-index: 1;
+}
+
+.regime-panel {
+  margin: 0 4px 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel, #fff) 92%, transparent);
+  max-height: 420px;
+  overflow: auto;
+}
+
+.regime-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.regime-panel-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.regime-panel-head p {
+  margin: 4px 0 0;
+}
+
+.regime-settings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.regime-methods-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.regime-method-card {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel, #fff) 80%, transparent);
+}
+
+.regime-method-card h4 {
+  margin: 0 0 8px;
+  font-size: 0.85rem;
+}
+
+.regime-dl {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+}
+
+.regime-dl dt {
+  color: var(--muted);
+}
+
+.regime-dl dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.regime-mini-timeline {
+  display: flex;
+  height: 8px;
+  gap: 1px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.regime-mini-tick {
+  flex: 1;
+  min-width: 1px;
+}
+
+.regime-help {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+}
+
+.regime-crosshair-legend {
+  margin: 0 14px 6px;
+  font-size: 0.75rem;
+}
+
 .chart-pane {
   flex: 1;
   min-height: 280px;

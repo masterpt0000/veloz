@@ -6,6 +6,7 @@ import {
   BUILDER_OP_LABELS,
   INDICATOR_META,
   defaultBuilderIndicator,
+  defaultBuilderRegime,
   emptyBuilderExpr,
   renameBuilderIndicatorRefs,
   type BuilderCondition,
@@ -15,9 +16,12 @@ import {
   type BuilderOp,
   type BuilderOperand,
   type BuilderOutputKey,
+  type BuilderRegime,
   type BuilderVariable,
+  type RegimeMethod,
   type VelozBuilderSpec,
 } from '../strategy/builderSpec'
+import { renameBuilderRegimeRefs } from '../strategy/regime'
 import { IfLineAutocomplete } from './IfLineAutocomplete'
 import { IndicatorParamFields } from './IndicatorParamFields'
 import { StrategyParamsEditor } from './StrategyParamsEditor'
@@ -29,7 +33,21 @@ interface StrategyBuilderFormProps {
 }
 
 const KINDS = BUILDER_INDICATOR_KINDS
-const OPS: BuilderOp[] = ['cross_up', 'cross_down', 'gt', 'lt', 'ge', 'le']
+const OPS: BuilderOp[] = [
+  'cross_up',
+  'cross_down',
+  'gt',
+  'lt',
+  'ge',
+  'le',
+  'eq',
+  'ne',
+]
+const REGIME_METHODS: { id: RegimeMethod; label: string }[] = [
+  { id: 'rules', label: 'Regras (ADX/ATR)' },
+  { id: 'stat', label: 'Estatístico (k-means)' },
+  { id: 'mtf', label: 'Multi-timeframe' },
+]
 
 export function StrategyBuilderForm({
   spec,
@@ -103,7 +121,42 @@ export function StrategyBuilderForm({
     patch({ variables })
   }
 
+  function setRegimes(regimes: BuilderRegime[]) {
+    patch({ regimes })
+  }
+
   const variables = spec.variables ?? []
+  const regimes = spec.regimes ?? []
+
+  const regimeRowKeysRef = useRef<string[]>([])
+  if (regimeRowKeysRef.current.length < regimes.length) {
+    for (let i = regimeRowKeysRef.current.length; i < regimes.length; i++) {
+      regimeRowKeysRef.current.push(
+        `reg-${i}-${Math.random().toString(36).slice(2, 9)}`,
+      )
+    }
+  } else if (regimeRowKeysRef.current.length > regimes.length) {
+    regimeRowKeysRef.current = regimeRowKeysRef.current.slice(0, regimes.length)
+  }
+
+  function renameRegimeAt(index: number, nextRaw: string) {
+    const current = regimes[index]
+    if (!current) return
+    const trimmed = nextRaw.trim()
+    if (!trimmed) return
+    const taken = new Set([
+      ...spec.indicators.map((i) => i.id),
+      ...regimes.map((r, i) => (i === index ? '' : r.id)).filter(Boolean),
+    ])
+    let nextId = trimmed
+    if (taken.has(nextId)) {
+      let n = 2
+      while (taken.has(`${trimmed}_${n}`)) n += 1
+      nextId = `${trimmed}_${n}`
+    }
+    if (nextId === current.id) return
+    onChange(renameBuilderRegimeRefs(spec, current.id, nextId))
+  }
 
   return (
     <div className="builder-form">
@@ -111,9 +164,9 @@ export function StrategyBuilderForm({
         <div>
           <h2>Definições da estratégia</h2>
           <p>
-            Indicadores (SMA…RCI, MACD, bandas, osciladores) + regras + risco.
-            Escolha o tipo, ajuste períodos e use as saídas (ex. MACD.hist,
-            BB.upper, RCI) nas condições. O gráfico fica na outra janela.
+            Indicadores, regimes de mercado e regras. Use{' '}
+            <code>r1.trend == &quot;lateral&quot;</code> nas if-lines. O gráfico
+            fica na outra janela.
           </p>
         </div>
         <DraftTextField
@@ -202,9 +255,218 @@ export function StrategyBuilderForm({
         </ul>
       </section>
 
+      <section className="simple-block">
+        <div className="simple-block-head">
+          <h3>Regimes</h3>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={() => {
+              regimeRowKeysRef.current.push(
+                `reg-${regimeRowKeysRef.current.length}-${Math.random().toString(36).slice(2, 9)}`,
+              )
+              const nextId = `r${regimes.length + 1}`
+              setRegimes([
+                ...regimes,
+                defaultBuilderRegime('rules', {
+                  id: nextId,
+                  label: `Regime ${nextId}`,
+                }),
+              ])
+            }}
+          >
+            Adicionar
+          </button>
+        </div>
+        <p className="muted builder-hint" style={{ marginTop: 0 }}>
+          Defina regimes como indicadores. Ex.:{' '}
+          <code>r1.trend == &quot;lateral&quot; and r1.vol == &quot;high&quot;</code>
+          . Métodos: regras (ADX/ATR), estatístico (k-means causal), MTF.
+        </p>
+        {regimes.length === 0 ? (
+          <p className="muted">Nenhum regime — opcional (estratégias antigas inalteradas).</p>
+        ) : (
+          <ul className="simple-indicator-list">
+            {regimes.map((reg, index) => (
+              <li
+                key={regimeRowKeysRef.current[index] ?? `reg-fb-${index}`}
+                className="simple-indicator-row"
+              >
+                <IndicatorIdField
+                  id={reg.id}
+                  onCommit={(next) => renameRegimeAt(index, next)}
+                />
+                <label className="simple-field">
+                  <span>Método</span>
+                  <select
+                    value={reg.method}
+                    onChange={(e) => {
+                      const method = e.target.value as RegimeMethod
+                      setRegimes(
+                        regimes.map((r, i) =>
+                          i === index
+                            ? defaultBuilderRegime(method, {
+                                ...r,
+                                method,
+                                label: r.label,
+                              })
+                            : r,
+                        ),
+                      )
+                    }}
+                  >
+                    {REGIME_METHODS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {reg.method === 'rules' && (
+                  <>
+                    <label className="simple-field narrow">
+                      <span>ADX trend</span>
+                      <input
+                        type="number"
+                        value={reg.rules.adxTrendThreshold}
+                        onChange={(e) =>
+                          setRegimes(
+                            regimes.map((r, i) =>
+                              i === index
+                                ? {
+                                    ...r,
+                                    rules: {
+                                      ...r.rules,
+                                      adxTrendThreshold: Number(e.target.value),
+                                    },
+                                  }
+                                : r,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="simple-field narrow">
+                      <span>ADX range</span>
+                      <input
+                        type="number"
+                        value={reg.rules.adxRangeThreshold}
+                        onChange={(e) =>
+                          setRegimes(
+                            regimes.map((r, i) =>
+                              i === index
+                                ? {
+                                    ...r,
+                                    rules: {
+                                      ...r.rules,
+                                      adxRangeThreshold: Number(e.target.value),
+                                    },
+                                  }
+                                : r,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  </>
+                )}
+                {reg.method === 'stat' && (
+                  <>
+                    <label className="simple-field narrow">
+                      <span>Fit window</span>
+                      <input
+                        type="number"
+                        value={reg.stat.fitWindow}
+                        onChange={(e) =>
+                          setRegimes(
+                            regimes.map((r, i) =>
+                              i === index
+                                ? {
+                                    ...r,
+                                    stat: {
+                                      ...r.stat,
+                                      fitWindow: Number(e.target.value),
+                                    },
+                                  }
+                                : r,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="simple-field narrow">
+                      <span>k trend</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={5}
+                        value={reg.stat.kTrend}
+                        onChange={(e) =>
+                          setRegimes(
+                            regimes.map((r, i) =>
+                              i === index
+                                ? {
+                                    ...r,
+                                    stat: {
+                                      ...r.stat,
+                                      kTrend: Number(e.target.value),
+                                    },
+                                  }
+                                : r,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  </>
+                )}
+                {reg.method === 'mtf' && (
+                  <label className="simple-field">
+                    <span>HTFs (vírgula)</span>
+                    <input
+                      type="text"
+                      value={reg.mtf.timeframes.join(',')}
+                      onChange={(e) => {
+                        const tfs = e.target.value
+                          .split(/[,\s]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean) as Timeframe[]
+                        setRegimes(
+                          regimes.map((r, i) =>
+                            i === index
+                              ? {
+                                  ...r,
+                                  mtf: { ...r.mtf, timeframes: tfs },
+                                }
+                              : r,
+                          ),
+                        )
+                      }}
+                    />
+                  </label>
+                )}
+                <button
+                  type="button"
+                  className="btn ghost danger"
+                  onClick={() => {
+                    regimeRowKeysRef.current = regimeRowKeysRef.current.filter(
+                      (_, i) => i !== index,
+                    )
+                    setRegimes(regimes.filter((_, i) => i !== index))
+                  }}
+                >
+                  Remover
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       <VariablesBlock
         variables={variables}
         indicators={spec.indicators}
+        regimes={regimes}
         onChange={setVariables}
       />
 
@@ -214,6 +476,7 @@ export function StrategyBuilderForm({
         ifLine={spec.rules.longIf}
         indicators={spec.indicators}
         variables={variables}
+        regimes={regimes}
         onExpr={(long) => setRules({ ...spec.rules, long })}
         onIf={(longIf) => setRules({ ...spec.rules, longIf })}
       />
@@ -223,6 +486,7 @@ export function StrategyBuilderForm({
         ifLine={spec.rules.shortIf}
         indicators={spec.indicators}
         variables={variables}
+        regimes={regimes}
         onExpr={(short) => setRules({ ...spec.rules, short })}
         onIf={(shortIf) => setRules({ ...spec.rules, shortIf })}
         allowEmpty
@@ -233,6 +497,7 @@ export function StrategyBuilderForm({
         ifLine={spec.rules.exitLongIf}
         indicators={spec.indicators}
         variables={variables}
+        regimes={regimes}
         onExpr={(exitLong) => setRules({ ...spec.rules, exitLong })}
         onIf={(exitLongIf) => setRules({ ...spec.rules, exitLongIf })}
       />
@@ -242,6 +507,7 @@ export function StrategyBuilderForm({
         ifLine={spec.rules.exitShortIf}
         indicators={spec.indicators}
         variables={variables}
+        regimes={regimes}
         onExpr={(exitShort) => setRules({ ...spec.rules, exitShort })}
         onIf={(exitShortIf) => setRules({ ...spec.rules, exitShortIf })}
         allowEmpty
@@ -347,10 +613,12 @@ function DraftTextField({
 function VariablesBlock({
   variables,
   indicators,
+  regimes = [],
   onChange,
 }: {
   variables: BuilderVariable[]
   indicators: BuilderIndicator[]
+  regimes?: BuilderRegime[]
   onChange: (next: BuilderVariable[]) => void
 }) {
   return (
@@ -414,8 +682,9 @@ function VariablesBlock({
                   }
                   indicators={indicators}
                   variables={variables.filter((_, i) => i !== index)}
+                  regimes={regimes}
                   mode="variable-rhs"
-                  placeholder="ex.: ema12 > ema12[1]"
+                  placeholder="ex.: ema12 > ema12[1] or r1.trend == lateral"
                 />
               </div>
               <button
@@ -441,6 +710,7 @@ function RuleBlock({
   ifLine,
   indicators,
   variables = [],
+  regimes = [],
   onExpr,
   onIf,
   allowEmpty = false,
@@ -450,6 +720,7 @@ function RuleBlock({
   ifLine: string | null
   indicators: BuilderIndicator[]
   variables?: BuilderVariable[]
+  regimes?: BuilderRegime[]
   onExpr: (e: BuilderExpr | null) => void
   onIf: (s: string | null) => void
   allowEmpty?: boolean
@@ -509,7 +780,8 @@ function RuleBlock({
         onChange={onIf}
         indicators={indicators}
         variables={variables}
-        placeholder="ex.: trend and rsi14 < 30"
+        regimes={regimes}
+        placeholder='ex.: r1.trend == "lateral" and rsi14 < 30'
       />
 
       {active.parts.length > 1 && (

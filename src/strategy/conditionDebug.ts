@@ -35,6 +35,7 @@ export type ConditionDebugReport = {
 
 export function formatOperand(op: BuilderOperand): string {
   if (op.type === 'constant') return String(op.value)
+  if (op.type === 'string') return `"${op.value}"`
   if (op.type === 'close') {
     const off = op.offset ? `[${op.offset}]` : ''
     return `close${off}`
@@ -47,6 +48,10 @@ export function formatOperand(op: BuilderOperand): string {
     const field = op.output && op.output !== 'main' ? `.${op.output}` : ''
     const off = op.offset ? `[${op.offset}]` : ''
     return `${op.ref}${field}${off}`
+  }
+  if (op.type === 'regime') {
+    const off = op.offset ? `[${op.offset}]` : ''
+    return `${op.ref}.${op.field}${off}`
   }
   if (op.type === 'arith') {
     const sym =

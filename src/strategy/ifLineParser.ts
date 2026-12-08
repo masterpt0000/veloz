@@ -25,6 +25,12 @@ import {
   ifLineFnArityOk,
   isIfLineFnName,
 } from './ifLineFunctions'
+import {
+  isRegimeField,
+  isTrendLabel,
+  isVolLabel,
+  type BuilderRegime,
+} from './regime'
 
 /** Known named variable kinds for the current parse. */
 export type VarKindMap = Map<string, 'bool' | 'num'>
@@ -48,7 +54,8 @@ export type VariableExprParseResult =
 type Tok =
   | { t: 'id'; v: string }
   | { t: 'num'; v: number }
-  | { t: 'op'; v: BuilderOp | 'and' | 'or' | 'cross' | 'cross_below' }
+  | { t: 'str'; v: string }
+  | { t: 'op'; v: BuilderOp | 'and' | 'or' | 'cross' | 'cross_below' | 'eq' | 'ne' }
   | { t: 'arith'; v: BuilderArithOp }
   | { t: 'comma' }
   | { t: 'lp' }
@@ -104,6 +111,16 @@ function tokenize(src: string): Tok[] {
       i += 2
       continue
     }
+    if (s.startsWith('==', i)) {
+      out.push({ t: 'op', v: 'eq' })
+      i += 2
+      continue
+    }
+    if (s.startsWith('!=', i)) {
+      out.push({ t: 'op', v: 'ne' })
+      i += 2
+      continue
+    }
     if (c === '>') {
       out.push({ t: 'op', v: 'gt' })
       i += 1
@@ -112,6 +129,27 @@ function tokenize(src: string): Tok[] {
     if (c === '<') {
       out.push({ t: 'op', v: 'lt' })
       i += 1
+      continue
+    }
+    // String literals "..." or '...'
+    if (c === '"' || c === "'") {
+      const quote = c
+      i += 1
+      let v = ''
+      while (i < s.length && s[i] !== quote) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          v += s[i + 1]
+          i += 2
+          continue
+        }
+        v += s[i]
+        i += 1
+      }
+      if (i >= s.length || s[i] !== quote) {
+        throw new ParseError(`String sem fecho (${quote})`)
+      }
+      i += 1
+      out.push({ t: 'str', v })
       continue
     }
     // Binary arithmetic. Leading `-` before a number stays a signed literal.
@@ -174,10 +212,12 @@ function parseAtomOperand(
   tok: Tok,
   byId: Map<string, BuilderIndicator>,
   byVar: VarKindMap,
+  byRegime: Map<string, BuilderRegime> = new Map(),
 ): BuilderOperand {
   if (tok.t === 'num') return { type: 'constant', value: tok.v }
+  if (tok.t === 'str') return { type: 'string', value: tok.v }
   if (tok.t !== 'id') {
-    throw new ParseError('Esperava um identificador ou número')
+    throw new ParseError('Esperava um identificador, número ou string')
   }
 
   let body = tok.v
@@ -207,6 +247,17 @@ function parseAtomOperand(
   const ref = dot >= 0 ? body.slice(0, dot) : body
   const outRaw = dot >= 0 ? body.slice(dot + 1) : undefined
 
+  // Bare regime enum labels (trend_up / lateral / low / …) as string constants
+  if (
+    outRaw == null &&
+    !byId.has(ref) &&
+    !byRegime.has(ref) &&
+    !byVar.has(ref) &&
+    (isTrendLabel(ref) || isVolLabel(ref))
+  ) {
+    return { type: 'string', value: ref }
+  }
+
   // Numeric named variable (no field suffix)
   if (outRaw == null && byVar.get(ref) === 'num') {
     return withOff({ type: 'var' as const, name: ref })
@@ -217,13 +268,29 @@ function parseAtomOperand(
     )
   }
 
+  // Regime: r1.trend / r1.vol
+  if (byRegime.has(ref)) {
+    if (outRaw == null || outRaw === '') {
+      throw new ParseError(
+        `Regime «${ref}» requer campo .trend ou .vol (ex. ${ref}.trend == "lateral")`,
+      )
+    }
+    if (!isRegimeField(outRaw)) {
+      throw new ParseError(
+        `Campo desconhecido «${outRaw}» em regime ${ref}. Válidos: trend, vol`,
+      )
+    }
+    return withOff({ type: 'regime' as const, ref, field: outRaw })
+  }
+
   if (!byId.has(ref)) {
     const known = [...byId.keys()].slice(0, 12).join(', ')
+    const regs = [...byRegime.keys()].slice(0, 8).join(', ')
     const vars = [...byVar.keys()].slice(0, 8).join(', ')
     throw new ParseError(
-      `Indicador/variável desconhecido «${ref}». Ids: ${known || '(nenhum)'}${
-        vars ? `; vars: ${vars}` : ''
-      }`,
+      `Indicador/regime/variável desconhecido «${ref}». Ids: ${known || '(nenhum)'}${
+        regs ? `; regimes: ${regs}` : ''
+      }${vars ? `; vars: ${vars}` : ''}`,
     )
   }
   const ind = byId.get(ref)!
@@ -245,15 +312,18 @@ class Parser {
   private readonly toks: Tok[]
   private readonly byId: Map<string, BuilderIndicator>
   private readonly byVar: VarKindMap
+  private readonly byRegime: Map<string, BuilderRegime>
 
   constructor(
     toks: Tok[],
     byId: Map<string, BuilderIndicator>,
     byVar: VarKindMap = new Map(),
+    byRegime: Map<string, BuilderRegime> = new Map(),
   ) {
     this.toks = toks
     this.byId = byId
     this.byVar = byVar
+    this.byRegime = byRegime
   }
 
   atEnd(): boolean {
@@ -330,6 +400,8 @@ class Parser {
           v === 'lt' ||
           v === 'ge' ||
           v === 'le' ||
+          v === 'eq' ||
+          v === 'ne' ||
           v === 'cross' ||
           v === 'cross_below'
         ) {
@@ -370,6 +442,8 @@ class Parser {
         v === 'lt' ||
         v === 'ge' ||
         v === 'le' ||
+        v === 'eq' ||
+        v === 'ne' ||
         v === 'cross' ||
         v === 'cross_below'
       ) {
@@ -454,11 +528,38 @@ class Parser {
     return this.parseComparison()
   }
 
+  /** Right-hand side of regime == / != — string literal or enum label (incl. high/low). */
+  private parseRegimeCompareValue(field: 'trend' | 'vol'): BuilderOperand {
+    const tok = this.peek()
+    if (!tok) throw new ParseError('Esperava um rótulo de regime')
+    if (tok.t === 'str') {
+      this.take()
+      return { type: 'string', value: tok.v }
+    }
+    if (tok.t === 'id') {
+      let body = tok.v
+      const lb = body.match(/^(.*)\[(\d+)\]$/)
+      if (lb) body = lb[1]
+      if (body.includes('.')) {
+        // fall through to normal arith (composite / other refs)
+        return this.parseArith()
+      }
+      if (
+        (field === 'trend' && isTrendLabel(body)) ||
+        (field === 'vol' && isVolLabel(body))
+      ) {
+        this.take()
+        return { type: 'string', value: body }
+      }
+    }
+    return this.parseArith()
+  }
+
   private parseComparison(): IfLineNode {
     const left = this.parseArith()
     const opTok = this.take()
     if (!opTok || opTok.t !== 'op') {
-      throw new ParseError('Esperava um operador (>, <, crosses, …)')
+      throw new ParseError('Esperava um operador (>, <, ==, !=, crosses, …)')
     }
 
     let op: BuilderOp
@@ -468,14 +569,40 @@ class Parser {
       opTok.v === 'gt' ||
       opTok.v === 'lt' ||
       opTok.v === 'ge' ||
-      opTok.v === 'le'
+      opTok.v === 'le' ||
+      opTok.v === 'eq' ||
+      opTok.v === 'ne'
     ) {
       op = opTok.v
     } else {
       throw new ParseError(`Operador inesperado «${opTok.v}»`)
     }
 
-    const right = this.parseArith()
+    const right =
+      (op === 'eq' || op === 'ne') && left.type === 'regime'
+        ? this.parseRegimeCompareValue(left.field)
+        : this.parseArith()
+    // Validate regime == string shape early for clear errors
+    if ((op === 'eq' || op === 'ne') && left.type === 'regime') {
+      if (right.type !== 'string') {
+        throw new ParseError(
+          `Compare ${left.ref}.${left.field} com um rótulo (ex. "${
+            left.field === 'trend' ? 'lateral' : 'high'
+          }")`,
+        )
+      }
+      const v = right.value
+      if (left.field === 'trend' && !isTrendLabel(v) && !v.includes(':')) {
+        throw new ParseError(
+          `Valor de trend inválido «${v}». Use: trend_up, trend_down, lateral`,
+        )
+      }
+      if (left.field === 'vol' && !isVolLabel(v) && !v.includes(':')) {
+        throw new ParseError(
+          `Valor de vol inválido «${v}». Use: low, normal, high`,
+        )
+      }
+    }
     return { kind: 'atom', cond: { left, right, op } }
   }
 
@@ -525,7 +652,7 @@ class Parser {
     if (tok.t === 'id' && isIfLineFnName(tok.v)) {
       throw new ParseError(`Função «${tok.v}» requer argumentos: ${tok.v}(…)`)
     }
-    return parseAtomOperand(tok, this.byId, this.byVar)
+    return parseAtomOperand(tok, this.byId, this.byVar, this.byRegime)
   }
 }
 
@@ -534,6 +661,7 @@ export function parseIfLineDetailed(
   line: string,
   indicators: BuilderIndicator[],
   byVar: VarKindMap = new Map(),
+  regimes: BuilderRegime[] = [],
 ): IfLineParseResult {
   const src = line.trim()
   if (!src) return { ok: false, error: 'If-line vazia' }
@@ -541,7 +669,8 @@ export function parseIfLineDetailed(
     const toks = tokenize(src)
     if (!toks.length) return { ok: false, error: 'If-line vazia' }
     const byId = new Map(indicators.map((i) => [i.id, i]))
-    const tree = new Parser(toks, byId, byVar).parse()
+    const byRegime = new Map(regimes.map((r) => [r.id, r]))
+    const tree = new Parser(toks, byId, byVar, byRegime).parse()
     return { ok: true, tree }
   } catch (err) {
     const msg =
@@ -555,8 +684,9 @@ export function parseIfLine(
   line: string,
   indicators: BuilderIndicator[],
   byVar: VarKindMap = new Map(),
+  regimes: BuilderRegime[] = [],
 ): IfLineNode | null {
-  const r = parseIfLineDetailed(line, indicators, byVar)
+  const r = parseIfLineDetailed(line, indicators, byVar, regimes)
   return r.ok ? r.tree : null
 }
 
@@ -568,6 +698,7 @@ export function parseVariableExpr(
   expr: string,
   indicators: BuilderIndicator[],
   knownVars: VarKindMap = new Map(),
+  regimes: BuilderRegime[] = [],
 ): VariableExprParseResult {
   const src = expr.trim()
   if (!src) return { ok: false, error: 'Expressão de variável vazia' }
@@ -575,16 +706,17 @@ export function parseVariableExpr(
     const toks = tokenize(src)
     if (!toks.length) return { ok: false, error: 'Expressão de variável vazia' }
     const byId = new Map(indicators.map((i) => [i.id, i]))
+    const byRegime = new Map(regimes.map((r) => [r.id, r]))
 
     // Prefer boolean if it fully parses as a comparison/and/or tree
     try {
-      const boolTree = new Parser(toks, byId, knownVars).parse()
+      const boolTree = new Parser(toks, byId, knownVars, byRegime).parse()
       return { ok: true, kind: 'bool', tree: boolTree }
     } catch {
       /* try numeric */
     }
 
-    const numParser = new Parser(toks, byId, knownVars)
+    const numParser = new Parser(toks, byId, knownVars, byRegime)
     const operand = numParser.parseArithPublic()
     if (!numParser.atEnd()) {
       return {
@@ -605,6 +737,7 @@ export function compileVariables(
   variables: BuilderVariable[],
   indicators: BuilderIndicator[],
   order: string[],
+  regimes: BuilderRegime[] = [],
 ): {
   kinds: VarKindMap
   bools: Map<string, IfLineNode>
@@ -618,7 +751,7 @@ export function compileVariables(
   for (const name of order) {
     const v = byName.get(name)
     if (!v) continue
-    const parsed = parseVariableExpr(v.expr, indicators, kinds)
+    const parsed = parseVariableExpr(v.expr, indicators, kinds, regimes)
     if (!parsed.ok) {
       throw new Error(`Variável «${name}»: ${parsed.error}`)
     }

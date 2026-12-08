@@ -3,6 +3,7 @@ import {
   useDeferredValue,
   useEffect,
   useEffectEvent,
+  useMemo,
   useRef,
   useState,
 } from 'react'
@@ -16,6 +17,10 @@ import { OptimizePanel } from './components/OptimizePanel'
 import { ResultsPanel } from './components/ResultsPanel'
 import { RciDcaPanel } from './components/RciDcaPanel'
 import { RunHistoryPanel } from './components/RunHistoryPanel'
+import {
+  RegimeIdentifyPanel,
+  type RegimeShadeConfig,
+} from './components/RegimeIdentifyPanel'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { SimpleStrategyForm } from './components/SimpleStrategyForm'
 import { StrategyBuilderForm } from './components/StrategyBuilderForm'
@@ -103,6 +108,11 @@ import {
   saveTheme,
   type ThemeMode,
 } from './lib/theme'
+import {
+  trendShadeColor,
+  volShadeColor,
+  type RegimePanelSnapshot,
+} from './strategy/regime'
 import type { BacktestResult, CrosshairSnapshot, Timeframe } from './types'
 import './App.css'
 
@@ -269,6 +279,13 @@ export default function App() {
     return initial
   })
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [regimePanelOpen, setRegimePanelOpen] = useState(false)
+  const [regimeShade, setRegimeShade] = useState<RegimeShadeConfig>({
+    enabled: false,
+    mode: 'trend',
+    method: 'rules',
+  })
+  const [regimeSnap, setRegimeSnap] = useState<RegimePanelSnapshot | null>(null)
   const candlesLive = isCandlesApiConfigured()
   const layoutPreset = getPreset(layoutPresetId)
 
@@ -616,6 +633,42 @@ export default function App() {
   const isBuiltinRci = active.engine === 'rci_dca'
   const isBuilder = active.engine === 'builder'
 
+  const crosshairBarIndex = useMemo(() => {
+    if (!crosshair || !bars.length) return null
+    const idx = bars.findIndex((b) => b.time === crosshair.time)
+    return idx >= 0 ? idx : null
+  }, [crosshair, bars])
+
+  const regimeShades = useMemo(() => {
+    if (!regimeShade.enabled || !regimeSnap || !bars.length) return undefined
+    const pack =
+      regimeShade.method === 'stat'
+        ? regimeSnap.stat
+        : regimeShade.method === 'mtf'
+          ? regimeSnap.mtf
+          : regimeSnap.rules
+    const series =
+      regimeShade.mode === 'vol' ? pack.volPrimary : pack.trendPrimary
+    return bars.map((b, i) => {
+      const lab = series[i] ?? null
+      const color =
+        regimeShade.mode === 'vol'
+          ? volShadeColor(lab)
+          : trendShadeColor(lab)
+      return { time: b.time, color: color ?? 'transparent' }
+    })
+  }, [regimeShade, regimeSnap, bars])
+
+  const regimeHoverLabel = useMemo(() => {
+    if (!regimeSnap || crosshairBarIndex == null) return null
+    const i = crosshairBarIndex
+    const pack = regimeSnap.rules
+    const t = pack.trendPrimary[i] ?? pack.trend[i]
+    const v = pack.volPrimary[i] ?? pack.vol[i]
+    if (!t && !v) return null
+    return `rules ${t ?? '—'} / ${v ?? '—'}`
+  }, [regimeSnap, crosshairBarIndex])
+
   useEffect(() => {
     if (!isBuilder || !crosshair || !bars.length) {
       setConditionDebug(null)
@@ -911,21 +964,31 @@ export default function App() {
             <span>
               {symbol.label} · {timeframe}
             </span>
-            <StrategyToolbar
-              strategies={library.strategies}
-              activeId={library.activeId}
-              running={running}
-              onSelect={handleSelect}
-              onCreate={handleCreate}
-              onRename={handleRename}
-              onDelete={handleDelete}
-              onRun={handleRun}
-              onOpenBuilder={openBuilderTab}
-              onToggleHistory={() => setHistoryOpen((v) => !v)}
-              historyCount={runHistory.runs.length}
-              {...shareHandlers}
-              {...libraryHandlers}
-            />
+            <div className="section-label-actions">
+              <button
+                type="button"
+                className="btn ghost"
+                aria-pressed={regimePanelOpen}
+                onClick={() => setRegimePanelOpen((v) => !v)}
+              >
+                Identificar regime
+              </button>
+              <StrategyToolbar
+                strategies={library.strategies}
+                activeId={library.activeId}
+                running={running}
+                onSelect={handleSelect}
+                onCreate={handleCreate}
+                onRename={handleRename}
+                onDelete={handleDelete}
+                onRun={handleRun}
+                onOpenBuilder={openBuilderTab}
+                onToggleHistory={() => setHistoryOpen((v) => !v)}
+                historyCount={runHistory.runs.length}
+                {...shareHandlers}
+                {...libraryHandlers}
+              />
+            </div>
           </div>
           {(isBuilder || isBuiltinRci) && (
             <div className="chart-params-bar">
@@ -956,12 +1019,28 @@ export default function App() {
               )}
             </div>
           )}
+          <RegimeIdentifyPanel
+            open={regimePanelOpen}
+            onClose={() => setRegimePanelOpen(false)}
+            bars={bars}
+            chartTimeframe={timeframe}
+            crosshairIndex={crosshairBarIndex}
+            shade={regimeShade}
+            onShadeChange={setRegimeShade}
+            onSnapshot={setRegimeSnap}
+            forceCompute={regimeShade.enabled}
+          />
           <IndicatorLegend
             indicators={deferredIndicators}
             visibility={indicatorVisibility}
             onToggle={toggleIndicator}
             crosshair={crosshair}
           />
+          {regimeHoverLabel && (
+            <p className="regime-crosshair-legend muted">
+              Regime @ crosshair: <code>{regimeHoverLabel}</code>
+            </p>
+          )}
           <ChartPane
             bars={deferredBars}
             signals={deferredSignals}
@@ -972,6 +1051,7 @@ export default function App() {
             separateStretch={layoutPreset.separateStretch}
             theme={theme}
             onCrosshair={setCrosshair}
+            regimeShades={regimeShades}
           />
         </section>
 

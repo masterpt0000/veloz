@@ -11,6 +11,22 @@ Open `http://127.0.0.1:5173`. Edit the strategy, click **Executar backtest**.
 
 No painel **Dados BD** podes escolher símbolos Binance e o intervalo a descarregar para a Timescale; o gráfico continua a pedir só janelas via `GET /candles`. A chave da API introduz-se aí (fica só na sessão do browser).
 
+### Market regimes
+
+Use **Identificar regime** on the chart for live trend + volatility labels across three methods (each split into **trend** and **volatility**):
+
+1. **Rules** — ADX thresholds (~25 trend / ~20 range) + EMA slope / price vs EMA (or Aroon / SuperTrend); ATR or Bollinger bandwidth percentile → `low` / `normal` / `high`.
+2. **Statistical** — causal k-means over returns / vol / volume (fit only on past data; labels sorted by mean return / mean vol so they stay stable).
+3. **Multi-timeframe** — rule classifier on higher TFs with the same no-lookahead alignment as indicators (e.g. `1D:trend_up|4h:lateral`).
+
+In the **builder**, add named regimes (like indicators), e.g. id `r1`, then in if-lines:
+
+```text
+r1.trend == "lateral" and r1.vol == "high"
+```
+
+Quoted or bare labels work (`high` as a vol label is allowed after `==`). Autocomplete suggests `.trend` / `.vol` and enum values. Existing strategies with no regimes behave as before.
+
 ---
 
 ## Candle store + API (TimescaleDB)

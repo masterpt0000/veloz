@@ -18,8 +18,14 @@ import {
   type BuilderIndicator,
   type BuilderOperand,
   type BuilderPartialExit,
+  type BuilderRegime,
   type VelozBuilderSpec,
 } from './builderSpec'
+import {
+  buildRegimeSeries,
+  regimeFieldMatches,
+  type RegimeSeriesMap,
+} from './regime'
 import {
   computeIndicatorPack,
   packToChartIndicators,
@@ -110,6 +116,7 @@ function resolveOp(
   series: SeriesMap,
   env: VarEnv | null,
 ): number | null {
+  if (op.type === 'string' || op.type === 'regime') return null
   if (op.type === 'arith') {
     const left = resolveOp(op.left, i, barsArr, series, env)
     const right = resolveOp(op.right, i, barsArr, series, env)
@@ -159,6 +166,26 @@ function resolveOp(
   if (!arr) return null
   const v = arr[idx]
   return v == null || !Number.isFinite(v) ? null : v
+}
+
+function resolveStringOp(
+  op: BuilderOperand,
+  i: number,
+  regimes: RegimeSeriesMap,
+): string | null {
+  if (op.type === 'string') return op.value
+  if (op.type === 'regime') {
+    const pack = regimes[op.ref]
+    if (!pack) return null
+    const off = Math.max(0, op.offset ?? 0)
+    const idx = i - off
+    if (idx < 0) return null
+    if (op.field === 'trend') {
+      return pack.trendPrimary[idx] ?? pack.trend[idx]
+    }
+    return pack.volPrimary[idx] ?? pack.vol[idx]
+  }
+  return null
 }
 
 function requireIntPeriod(
@@ -279,7 +306,41 @@ function condAt(
   barsArr: BarArrays,
   series: SeriesMap,
   env: VarEnv | null,
+  regimes: RegimeSeriesMap = {},
 ): boolean {
+  if (c.op === 'eq' || c.op === 'ne') {
+    // Regime field vs string label (supports MTF segment match)
+    if (c.left.type === 'regime' && c.right.type === 'string') {
+      const pack = regimes[c.left.ref]
+      if (!pack) return false
+      const off = Math.max(0, c.left.offset ?? 0)
+      const idx = i - off
+      const matched = regimeFieldMatches(pack, c.left.field, idx, c.right.value)
+      if (matched == null) return false
+      return c.op === 'eq' ? matched : !matched
+    }
+    if (c.right.type === 'regime' && c.left.type === 'string') {
+      const pack = regimes[c.right.ref]
+      if (!pack) return false
+      const off = Math.max(0, c.right.offset ?? 0)
+      const idx = i - off
+      const matched = regimeFieldMatches(pack, c.right.field, idx, c.left.value)
+      if (matched == null) return false
+      return c.op === 'eq' ? matched : !matched
+    }
+    const ls = resolveStringOp(c.left, i, regimes)
+    const rs = resolveStringOp(c.right, i, regimes)
+    if (ls != null && rs != null) {
+      const eq = ls.toLowerCase() === rs.toLowerCase()
+      return c.op === 'eq' ? eq : !eq
+    }
+    const ln = resolveOp(c.left, i, barsArr, series, env)
+    const rn = resolveOp(c.right, i, barsArr, series, env)
+    if (ln == null || rn == null) return false
+    const eq = ln === rn
+    return c.op === 'eq' ? eq : !eq
+  }
+
   const left = resolveOp(c.left, i, barsArr, series, env)
   const right = resolveOp(c.right, i, barsArr, series, env)
   if (left == null || right == null) return false
@@ -319,8 +380,9 @@ function condAt(
 export function parseSimpleIfLine(
   line: string,
   indicators: BuilderIndicator[],
+  regimes: BuilderRegime[] = [],
 ): BuilderExpr | null {
-  const tree = parseIfLine(line, indicators)
+  const tree = parseIfLine(line, indicators, new Map(), regimes)
   if (!tree) return null
   return ifLineTreeToBuilderExpr(tree)
 }
@@ -329,8 +391,9 @@ export function parseSimpleIfLine(
 export function parseIfLineTree(
   line: string,
   indicators: BuilderIndicator[],
+  regimes: BuilderRegime[] = [],
 ): IfLineNode | null {
-  return parseIfLine(line, indicators)
+  return parseIfLine(line, indicators, new Map(), regimes)
 }
 
 function ifLineTreeToBuilderExpr(node: IfLineNode): BuilderExpr | null {
@@ -382,11 +445,14 @@ function evalRule(
   barsArr: BarArrays,
   series: SeriesMap,
   env: VarEnv | null,
+  regimes: RegimeSeriesMap = {},
 ): boolean {
   if (!expr) return false
 
   if (isIfLineNode(expr)) {
-    if (expr.kind === 'atom') return condAt(expr.cond, i, barsArr, series, env)
+    if (expr.kind === 'atom') {
+      return condAt(expr.cond, i, barsArr, series, env, regimes)
+    }
     if (expr.kind === 'boolVar') {
       if (!env) return false
       const off = Math.max(0, expr.offset ?? 0)
@@ -401,16 +467,20 @@ function evalRule(
     }
     if (!expr.parts.length) return false
     if (expr.join === 'or') {
-      return expr.parts.some((p) => evalRule(p, i, barsArr, series, env))
+      return expr.parts.some((p) =>
+        evalRule(p, i, barsArr, series, env, regimes),
+      )
     }
-    return expr.parts.every((p) => evalRule(p, i, barsArr, series, env))
+    return expr.parts.every((p) =>
+      evalRule(p, i, barsArr, series, env, regimes),
+    )
   }
 
   // Flat structured BuilderExpr
   if (!expr.parts.length) return false
   const check = (p: BuilderCondition | BuilderExpr) => {
-    if (isBuilderCondition(p)) return condAt(p, i, barsArr, series, env)
-    return evalRule(p, i, barsArr, series, env)
+    if (isBuilderCondition(p)) return condAt(p, i, barsArr, series, env, regimes)
+    return evalRule(p, i, barsArr, series, env, regimes)
   }
   if (expr.join === 'or') return expr.parts.some(check)
   return expr.parts.every(check)
@@ -422,9 +492,10 @@ function resolveRule(
   indicators: BuilderIndicator[],
   which: string,
   byVar: VarKindMap = new Map(),
+  regimes: BuilderRegime[] = [],
 ): EvalRule | null {
   if (ifLine?.trim()) {
-    const parsed = parseIfLineDetailed(ifLine, indicators, byVar)
+    const parsed = parseIfLineDetailed(ifLine, indicators, byVar, regimes)
     if (!parsed.ok) {
       throw new Error(`${which}: ${parsed.error}`)
     }
@@ -483,11 +554,18 @@ export function runBuilderSpec(
   const highs = barsArr.high
   const lows = barsArr.low
   const series = buildSeries(bars, spec.indicators, chartTimeframe)
+  const regimeList = spec.regimes ?? []
+  const regimes = buildRegimeSeries(bars, regimeList, chartTimeframe)
 
   const variables = spec.variables ?? []
   const ordered = orderVariables(variables, spec.indicators)
   if (!ordered.ok) throw new Error(ordered.error)
-  const compiled = compileVariables(variables, spec.indicators, ordered.order)
+  const compiled = compileVariables(
+    variables,
+    spec.indicators,
+    ordered.order,
+    regimeList,
+  )
   const byVar = compiled.kinds
 
   const numSeries = new Map<string, (number | null)[]>()
@@ -503,6 +581,7 @@ export function runBuilderSpec(
     spec.indicators,
     'Entrada long',
     byVar,
+    regimeList,
   )
   const shortE = resolveRule(
     spec.rules.shortIf,
@@ -510,6 +589,7 @@ export function runBuilderSpec(
     spec.indicators,
     'Entrada short',
     byVar,
+    regimeList,
   )
   const exitLE = resolveRule(
     spec.rules.exitLongIf,
@@ -517,6 +597,7 @@ export function runBuilderSpec(
     spec.indicators,
     'Saída long',
     byVar,
+    regimeList,
   )
   const exitSE = resolveRule(
     spec.rules.exitShortIf,
@@ -524,6 +605,7 @@ export function runBuilderSpec(
     spec.indicators,
     'Saída short',
     byVar,
+    regimeList,
   )
 
   const tpR = spec.risk.takeProfitPct / 100
@@ -793,7 +875,7 @@ export function runBuilderSpec(
         numSeries.get(name)![i] = v
       } else if (kind === 'bool') {
         const tree = compiled.bools.get(name)!
-        const b = evalRule(tree, i, barsArr, series, env)
+        const b = evalRule(tree, i, barsArr, series, env, regimes)
         env.bool.set(name, b)
         boolSeries.get(name)![i] = b
       }
@@ -802,10 +884,10 @@ export function runBuilderSpec(
       if (kind === 'bool') env.bool.set(name, boolSeries.get(name)![i] === true)
     }
 
-    const wantLong = evalRule(longE, i, barsArr, series, env)
-    const wantShort = evalRule(shortE, i, barsArr, series, env)
-    const exitLong = evalRule(exitLE, i, barsArr, series, env)
-    const exitShort = evalRule(exitSE, i, barsArr, series, env)
+    const wantLong = evalRule(longE, i, barsArr, series, env, regimes)
+    const wantShort = evalRule(shortE, i, barsArr, series, env, regimes)
+    const exitLong = evalRule(exitLE, i, barsArr, series, env, regimes)
+    const exitShort = evalRule(exitSE, i, barsArr, series, env, regimes)
 
     if (!pos) {
       if (wantLong && canEnter(t)) {
@@ -1054,12 +1136,13 @@ function debugEvalRule(
   barsArr: BarArrays,
   series: SeriesMap,
   env: VarEnv | null,
+  regimes: RegimeSeriesMap = {},
 ): DebugNode | null {
   if (!expr) return null
 
   if (isIfLineNode(expr)) {
     if (expr.kind === 'atom') {
-      const value = condAt(expr.cond, i, barsArr, series, env)
+      const value = condAt(expr.cond, i, barsArr, series, env, regimes)
       return {
         id: nextDebugId('atom'),
         label: formatCondition(expr.cond),
@@ -1067,7 +1150,7 @@ function debugEvalRule(
       }
     }
     if (expr.kind === 'boolVar') {
-      const value = evalRule(expr, i, barsArr, series, env)
+      const value = evalRule(expr, i, barsArr, series, env, regimes)
       const off = expr.offset ? `[${expr.offset}]` : ''
       return {
         id: nextDebugId('var'),
@@ -1076,7 +1159,7 @@ function debugEvalRule(
       }
     }
     if (expr.kind === 'callBool') {
-      const value = evalRule(expr, i, barsArr, series, env)
+      const value = evalRule(expr, i, barsArr, series, env, regimes)
       return {
         id: nextDebugId('call'),
         label: formatIfLineNode(expr),
@@ -1084,9 +1167,9 @@ function debugEvalRule(
       }
     }
     const children = expr.parts
-      .map((p) => debugEvalRule(p, i, barsArr, series, env))
+      .map((p) => debugEvalRule(p, i, barsArr, series, env, regimes))
       .filter((n): n is DebugNode => !!n)
-    const value = evalRule(expr, i, barsArr, series, env)
+    const value = evalRule(expr, i, barsArr, series, env, regimes)
     return {
       id: nextDebugId('grp'),
       label: expr.join.toUpperCase(),
@@ -1101,12 +1184,12 @@ function debugEvalRule(
       return {
         id: nextDebugId('atom'),
         label: formatCondition(p),
-        value: condAt(p, i, barsArr, series, env),
+        value: condAt(p, i, barsArr, series, env, regimes),
       } satisfies DebugNode
     }
-    return debugEvalRule(p, i, barsArr, series, env)!
+    return debugEvalRule(p, i, barsArr, series, env, regimes)!
   })
-  const value = evalRule(expr, i, barsArr, series, env)
+  const value = evalRule(expr, i, barsArr, series, env, regimes)
   return {
     id: nextDebugId('expr'),
     label: expr.join.toUpperCase(),
@@ -1136,10 +1219,17 @@ export function explainBuilderAtBar(
     volume: bars.map((b) => b.volume),
   }
   const series = buildSeries(bars, spec.indicators)
+  const regimeList = spec.regimes ?? []
+  const regimes = buildRegimeSeries(bars, regimeList)
   const variables = spec.variables ?? []
   const ordered = orderVariables(variables, spec.indicators)
   if (!ordered.ok) throw new Error(ordered.error)
-  const compiled = compileVariables(variables, spec.indicators, ordered.order)
+  const compiled = compileVariables(
+    variables,
+    spec.indicators,
+    ordered.order,
+    regimeList,
+  )
   const byVar = compiled.kinds
 
   const numSeries = new Map<string, (number | null)[]>()
@@ -1159,7 +1249,7 @@ export function explainBuilderAtBar(
         numSeries.get(name)![j] = resolveOp(operand, j, barsArr, series, env)
       } else if (kind === 'bool') {
         const tree = compiled.bools.get(name)!
-        const b = evalRule(tree, j, barsArr, series, env)
+        const b = evalRule(tree, j, barsArr, series, env, regimes)
         env.bool.set(name, b)
         boolSeries.get(name)![j] = b
       }
@@ -1177,6 +1267,7 @@ export function explainBuilderAtBar(
     spec.indicators,
     'Entrada long',
     byVar,
+    regimeList,
   )
   const shortE = resolveRule(
     spec.rules.shortIf,
@@ -1184,6 +1275,7 @@ export function explainBuilderAtBar(
     spec.indicators,
     'Entrada short',
     byVar,
+    regimeList,
   )
   const exitLE = resolveRule(
     spec.rules.exitLongIf,
@@ -1191,6 +1283,7 @@ export function explainBuilderAtBar(
     spec.indicators,
     'Saída long',
     byVar,
+    regimeList,
   )
   const exitSE = resolveRule(
     spec.rules.exitShortIf,
@@ -1198,6 +1291,7 @@ export function explainBuilderAtBar(
     spec.indicators,
     'Saída short',
     byVar,
+    regimeList,
   )
 
   const makeRule = (
@@ -1205,8 +1299,10 @@ export function explainBuilderAtBar(
     title: string,
     rule: EvalRule | null,
   ): RuleDebug => {
-    const tree = debugEvalRule(rule, i, barsArr, series, env)
-    const value = rule ? evalRule(rule, i, barsArr, series, env) : null
+    const tree = debugEvalRule(rule, i, barsArr, series, env, regimes)
+    const value = rule
+      ? evalRule(rule, i, barsArr, series, env, regimes)
+      : null
     return {
       key,
       title,

@@ -100,7 +100,12 @@ export function ShortcutsHelp({ open, onClose }: ShortcutsHelpProps) {
             <strong>Comparar</strong> (métricas + equity) e exporte CSV de
             trades/resumo. No gráfico builder: painel{' '}
             <strong>Condições no bar</strong> (true/false no crosshair) e
-            «Porquê sem entrada?».
+            «Porquê sem entrada?».{' '}
+            <strong>Regimes:</strong> botão «Identificar regime» no gráfico;
+            no builder adicione regimes (<code>r1</code>) e use{' '}
+            <code>r1.trend == &quot;lateral&quot;</code> /{' '}
+            <code>r1.vol == &quot;high&quot;</code> (métodos regras / estatístico /
+            multi-TF; sem lookahead).
           </p>
         </div>
       </div>
