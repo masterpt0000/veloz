@@ -3,6 +3,7 @@
  * plus optional source (close / hl2 / another indicator).
  */
 
+import { useEffect, useRef, useState } from 'react'
 import type { Timeframe } from '../types'
 import { TIMEFRAMES } from '../data/symbols'
 import {
@@ -158,26 +159,84 @@ export function IndicatorParamFields({
         <span className="muted params-none">—</span>
       ) : (
         params.map((key) => (
-          <label key={key} className="simple-field narrow">
-            <span>{labelFor(key)}</span>
-            <input
-              type="number"
-              step={PARAM_STEPS[key] ?? 1}
-              min={0}
-              value={ind[key]}
-              onChange={(e) => {
-                const v = Number(e.target.value) || 0
-                const next = { ...ind, [key]: v }
-                const refreshed = defaultBuilderIndicator(ind.kind, {
-                  ...next,
-                  label: undefined,
-                })
-                onChange({ ...next, label: refreshed.label })
-              }}
-            />
-          </label>
+          <ParamNumberField
+            key={key}
+            label={labelFor(key)}
+            step={PARAM_STEPS[key] ?? 1}
+            value={Number(ind[key]) || 0}
+            onCommit={(v) => {
+              const next = { ...ind, [key]: v }
+              const refreshed = defaultBuilderIndicator(ind.kind, {
+                ...next,
+                label: undefined,
+              })
+              onChange({ ...next, label: refreshed.label })
+            }}
+          />
         ))
       )}
     </>
+  )
+}
+
+/** Local draft + debounce so period edits don't re-render App on every key. */
+function ParamNumberField({
+  label,
+  value,
+  step,
+  onCommit,
+}: {
+  label: string
+  value: number
+  step: number
+  onCommit: (v: number) => void
+}) {
+  const [draft, setDraft] = useState(String(value))
+  const focusedRef = useRef(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    if (!focusedRef.current) setDraft(String(value))
+  }, [value])
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  function commit(raw: string) {
+    onCommit(Number(raw) || 0)
+  }
+
+  return (
+    <label className="simple-field narrow">
+      <span>{label}</span>
+      <input
+        type="number"
+        step={step}
+        min={0}
+        value={draft}
+        onFocus={() => {
+          focusedRef.current = true
+        }}
+        onChange={(e) => {
+          const next = e.target.value
+          setDraft(next)
+          if (timerRef.current) clearTimeout(timerRef.current)
+          timerRef.current = setTimeout(() => commit(next), 200)
+        }}
+        onBlur={() => {
+          focusedRef.current = false
+          if (timerRef.current) {
+            clearTimeout(timerRef.current)
+            timerRef.current = null
+          }
+          commit(draft)
+          setDraft(String(Number(draft) || 0))
+        }}
+      />
+    </label>
   )
 }

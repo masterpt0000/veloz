@@ -569,7 +569,7 @@ function IndicatorIdField({
   )
 }
 
-/** Keeps spaces while typing even if parent normalize/sync rewrites the value. */
+/** Keeps spaces while typing; commits to parent on debounce/blur (not every key). */
 function DraftTextField({
   label,
   value,
@@ -583,10 +583,22 @@ function DraftTextField({
 }) {
   const [draft, setDraft] = useState(value)
   const [focused, setFocused] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
     if (!focused) setDraft(value)
   }, [value, focused])
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  function commit(next: string) {
+    onChange(next)
+  }
 
   return (
     <label className="simple-field">
@@ -599,11 +611,16 @@ function DraftTextField({
         onChange={(e) => {
           const next = e.target.value
           setDraft(next)
-          onChange(next)
+          if (timerRef.current) clearTimeout(timerRef.current)
+          timerRef.current = setTimeout(() => commit(next), 200)
         }}
         onBlur={() => {
           setFocused(false)
-          setDraft(value)
+          if (timerRef.current) {
+            clearTimeout(timerRef.current)
+            timerRef.current = null
+          }
+          commit(draft)
         }}
       />
     </label>

@@ -79,6 +79,7 @@ import {
   createStrategy,
   deleteStrategy,
   duplicateStrategy,
+  flushSaveLibrary,
   getActive,
   loadLibrary,
   renameStrategy,
@@ -211,6 +212,19 @@ function useStrategyLibrary(onExternalSync?: () => void) {
   useEffect(() => {
     saveLibrary(library)
   }, [library])
+
+  useEffect(() => {
+    function flush() {
+      flushSaveLibrary()
+    }
+    window.addEventListener('beforeunload', flush)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      window.removeEventListener('beforeunload', flush)
+      window.removeEventListener('pagehide', flush)
+      flush()
+    }
+  }, [])
 
   // Sync when the builder tab writes localStorage
   useEffect(() => {
@@ -693,6 +707,8 @@ export default function App() {
   }, [regimeSnap, crosshairBarIndex])
 
   const crosshairTime = crosshair?.time ?? null
+  // Defer heavy explain work so typing in the strategy form stays responsive.
+  const deferredDebugSpec = useDeferredValue(builderSpec)
   useEffect(() => {
     if (!isBuilder || crosshairTime == null || !bars.length) {
       setConditionDebug(null)
@@ -704,16 +720,24 @@ export default function App() {
       setConditionDebug(null)
       return
     }
-    try {
-      setConditionDebug(explainBuilderAtBar(bars, builderSpec, idx))
-      setConditionDebugError(null)
-    } catch (err) {
-      setConditionDebug(null)
-      setConditionDebugError(
-        err instanceof Error ? err.message : String(err),
-      )
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      if (cancelled) return
+      try {
+        setConditionDebug(explainBuilderAtBar(bars, deferredDebugSpec, idx))
+        setConditionDebugError(null)
+      } catch (err) {
+        setConditionDebug(null)
+        setConditionDebugError(
+          err instanceof Error ? err.message : String(err),
+        )
+      }
+    }, 180)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
     }
-  }, [isBuilder, crosshairTime, bars, barsTimeIndex, builderSpec])
+  }, [isBuilder, crosshairTime, bars, barsTimeIndex, deferredDebugSpec])
 
   function toggleIndicator(id: string) {
     setIndicatorVisibility((prev) => ({
