@@ -13,6 +13,7 @@ import { IndicatorLegend } from './components/IndicatorLegend'
 import { LayoutPresetSelect } from './components/LayoutPresetSelect'
 import { CompareRunsPanel } from './components/CompareRunsPanel'
 import { ConditionDebugPanel } from './components/ConditionDebugPanel'
+import { MultiScanPanel } from './components/MultiScanPanel'
 import { OptimizePanel } from './components/OptimizePanel'
 import { ResultsPanel } from './components/ResultsPanel'
 import { RciDcaPanel } from './components/RciDcaPanel'
@@ -1119,6 +1120,32 @@ export default function App() {
               />
             </>
           )}
+          <MultiScanPanel
+            symbols={chartSymbols}
+            barCount={barCount}
+            initialCapital={INITIAL_CAPITAL}
+            resolveRun={() => {
+              const runCode = resolveRunCode(active)
+              const builtinParams =
+                active.engine === 'rci_dca'
+                  ? active.rciDcaParams
+                  : active.engine === 'builder'
+                    ? (active.builderSpec ?? builderSpec)
+                    : undefined
+              return {
+                code: runCode,
+                builtin: active.engine,
+                builtinParams: builtinParams as
+                  | Record<string, unknown>
+                  | undefined,
+              }
+            }}
+            onOpenCell={(nextSymbolId, nextTf) => {
+              setSymbolId(nextSymbolId)
+              setTimeframe(nextTf)
+              setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
+            }}
+          />
           <ResultsPanel
             result={result}
             error={error}

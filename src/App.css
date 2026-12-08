@@ -1615,6 +1615,39 @@ html[data-theme='dark'] .compare-runs-overlay {
   font-size: 0.9rem;
 }
 
+.multi-scan-pick {
+  display: grid;
+  gap: 12px;
+}
+
+.multi-scan-pick h4 {
+  margin: 0 0 6px;
+  font-size: 0.85rem;
+}
+
+.multi-scan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.multi-scan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.multi-scan-chip:has(input:checked) {
+  border-color: color-mix(in srgb, var(--accent, #0f766e) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent, #0f766e) 12%, transparent);
+}
+
 @media (max-width: 900px) {
   .results-column {
     width: 100%;
