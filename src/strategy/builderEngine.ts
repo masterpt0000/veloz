@@ -1117,6 +1117,7 @@ export function runBuilderSpec(
     indicators,
     durationMs: performance.now() - started,
     barCount: n,
+    openSide: pos?.side ?? null,
   }
 }
 

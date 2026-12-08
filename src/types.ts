@@ -126,6 +126,8 @@ export interface BacktestResult {
   indicators: NormalizedIndicator[]
   durationMs: number
   barCount: number
+  /** Open position at the last bar (for live desired-side). Null/undefined = flat. */
+  openSide?: 'long' | 'short' | null
 }
 
 /** Builtin engines that skip user JS (ported from TraderBot / backtest builder). */
