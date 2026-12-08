@@ -16,6 +16,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
+import { crosshairSnapshotsEqual } from '../lib/crosshair'
 import { formatNumber, formatPrice } from '../lib/format'
 import { chartColors, type ThemeMode } from '../lib/theme'
 import type {
@@ -504,15 +505,17 @@ export function ChartPane({
     }
   }, [indicators, visibility, mainStretch, separateStretch])
 
-  // Crosshair → legend + overlay (rAF-throttled; last bar when pointer leaves)
+  // Crosshair → legend + overlay (rAF-throttled; last bar when pointer leaves).
+  // Depend on `bars` only — indicator identity churn must NOT re-subscribe or
+  // call fallbackLast() (that oscillated hover bar ↔ last bar while idle).
   useEffect(() => {
     const chart = chartRef.current
     if (!chart) return
 
     let raf = 0
+
     const emit = (snap: CrosshairSnapshot | null) => {
-      setOverlay(snap)
-      onCrosshairRef.current?.(snap)
+      setOverlay((prev) => (crosshairSnapshotsEqual(prev, snap) ? prev : snap))
     }
 
     const fallbackLast = () => {
@@ -530,7 +533,7 @@ export function ChartPane({
       )
     }
 
-    // Seed with last bar so legend shows values before first hover
+    // Seed with last bar so legend shows values before first hover / after series swap
     fallbackLast()
 
     const handler = (param: MouseEventParams<Time>) => {
@@ -556,7 +559,24 @@ export function ChartPane({
       cancelAnimationFrame(raf)
       chart.unsubscribeCrosshairMove(handler)
     }
-  }, [bars, indicators])
+  }, [bars])
+
+  // Refresh HUD/legend values when indicators change without resetting the bar.
+  useEffect(() => {
+    setOverlay((prev) => {
+      if (!prev) return prev
+      const bar = barsByTimeRef.current.get(prev.time)
+      if (!bar) return prev
+      const next = snapshotAt(bar, indMapsRef.current, indicatorsRef.current)
+      return crosshairSnapshotsEqual(prev, next) ? prev : next
+    })
+  }, [indicators])
+
+  // Keep parent legend in sync when overlay refreshes from indicator data alone.
+  useEffect(() => {
+    if (!overlay) return
+    onCrosshairRef.current?.(overlay)
+  }, [overlay])
 
   const shadeRuns = buildShadeRuns(regimeShades, bars)
 

@@ -113,10 +113,21 @@ import {
   volShadeColor,
   type RegimePanelSnapshot,
 } from './strategy/regime'
-import type { BacktestResult, CrosshairSnapshot, Timeframe } from './types'
+import { crosshairSnapshotsEqual } from './lib/crosshair'
+import type {
+  BacktestResult,
+  CrosshairSnapshot,
+  NormalizedIndicator,
+  Signal,
+  Timeframe,
+} from './types'
 import './App.css'
 
 const INITIAL_CAPITAL = 10_000
+/** Stable empties — `?? []` every render retargeted deferred chart props and
+ *  re-armed ChartPane's crosshair effect (hover ↔ last-bar flicker). */
+const EMPTY_SIGNALS: Signal[] = []
+const EMPTY_INDICATORS: NormalizedIndicator[] = []
 
 function readPane(): 'chart' | 'builder' {
   try {
@@ -376,8 +387,14 @@ export default function App() {
   }, [symbol, timeframe, barCount, pane, candlesLive])
 
   const deferredBars = useDeferredValue(bars)
-  const deferredSignals = useDeferredValue(result?.signals ?? [])
-  const deferredIndicators = useDeferredValue(result?.indicators ?? [])
+  const deferredSignals = useDeferredValue(result?.signals ?? EMPTY_SIGNALS)
+  const deferredIndicators = useDeferredValue(
+    result?.indicators ?? EMPTY_INDICATORS,
+  )
+
+  const onCrosshair = useEffectEvent((snap: CrosshairSnapshot | null) => {
+    setCrosshair((prev) => (crosshairSnapshotsEqual(prev, snap) ? prev : snap))
+  })
 
   function handleCodeChange(nextCode: string) {
     setLibrary((lib) => updateActiveCode(lib, nextCode))
@@ -669,13 +686,14 @@ export default function App() {
     return `rules ${t ?? '—'} / ${v ?? '—'}`
   }, [regimeSnap, crosshairBarIndex])
 
+  const crosshairTime = crosshair?.time ?? null
   useEffect(() => {
-    if (!isBuilder || !crosshair || !bars.length) {
+    if (!isBuilder || crosshairTime == null || !bars.length) {
       setConditionDebug(null)
       setConditionDebugError(null)
       return
     }
-    const idx = bars.findIndex((b) => b.time === crosshair.time)
+    const idx = bars.findIndex((b) => b.time === crosshairTime)
     if (idx < 0) {
       setConditionDebug(null)
       return
@@ -689,7 +707,7 @@ export default function App() {
         err instanceof Error ? err.message : String(err),
       )
     }
-  }, [isBuilder, crosshair, bars, builderSpec])
+  }, [isBuilder, crosshairTime, bars, builderSpec])
 
   function toggleIndicator(id: string) {
     setIndicatorVisibility((prev) => ({
@@ -1050,7 +1068,7 @@ export default function App() {
             mainStretch={layoutPreset.mainStretch}
             separateStretch={layoutPreset.separateStretch}
             theme={theme}
-            onCrosshair={setCrosshair}
+            onCrosshair={onCrosshair}
             regimeShades={regimeShades}
           />
         </section>
