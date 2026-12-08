@@ -35,7 +35,8 @@ function dist2(a: Vec, b: Vec): number {
 
 /** Deterministic seeded shuffle of indices for init (no Math.random). */
 function seededOrder(n: number, seed: number): number[] {
-  const idx = Array.from({ length: n }, (_, i) => i)
+  const idx = new Array<number>(n)
+  for (let i = 0; i < n; i++) idx[i] = i
   let s = seed >>> 0 || 1
   for (let i = n - 1; i > 0; i--) {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0
@@ -66,25 +67,44 @@ export function kMeans(
   const order = seededOrder(n, seed)
   const centroids: Vec[] = []
   const used = new Set<string>()
-  for (const i of order) {
+  for (let o = 0; o < order.length; o++) {
     if (centroids.length >= kk) break
-    const key = rows[i].map((x) => x.toFixed(8)).join(',')
+    const i = order[o]
+    const row = rows[i]
+    // Same uniqueness key as before (toFixed(8) join) — bit-identical init.
+    let key = ''
+    for (let d = 0; d < dim; d++) {
+      if (d) key += ','
+      key += row[d].toFixed(8)
+    }
     if (used.has(key)) continue
     used.add(key)
-    centroids.push([...rows[i]])
+    const copy = new Array<number>(dim)
+    for (let d = 0; d < dim; d++) copy[d] = row[d]
+    centroids.push(copy)
   }
   while (centroids.length < kk) {
     centroids.push(new Array(dim).fill(0))
   }
 
-  const assign = new Array(n).fill(0)
+  const assign = new Array<number>(n).fill(0)
+  const sums: number[][] = new Array(kk)
+  const counts = new Array<number>(kk)
+  for (let c = 0; c < kk; c++) sums[c] = new Array(dim).fill(0)
+
   for (let iter = 0; iter < maxIter; iter++) {
     let changed = false
     for (let i = 0; i < n; i++) {
+      const row = rows[i]
       let best = 0
       let bestD = Infinity
       for (let c = 0; c < kk; c++) {
-        const d = dist2(rows[i], centroids[c])
+        const cent = centroids[c]
+        let d = 0
+        for (let p = 0; p < dim; p++) {
+          const diff = row[p] - cent[p]
+          d += diff * diff
+        }
         if (d < bestD || (d === bestD && c < best)) {
           bestD = d
           best = c
@@ -95,16 +115,24 @@ export function kMeans(
         changed = true
       }
     }
-    const sums = Array.from({ length: kk }, () => new Array(dim).fill(0))
-    const counts = new Array(kk).fill(0)
+    for (let c = 0; c < kk; c++) {
+      counts[c] = 0
+      const sum = sums[c]
+      for (let p = 0; p < dim; p++) sum[p] = 0
+    }
     for (let i = 0; i < n; i++) {
       const a = assign[i]
       counts[a] += 1
-      for (let d = 0; d < dim; d++) sums[a][d] += rows[i][d]
+      const row = rows[i]
+      const sum = sums[a]
+      for (let p = 0; p < dim; p++) sum[p] += row[p]
     }
     for (let c = 0; c < kk; c++) {
       if (counts[c] === 0) continue
-      for (let d = 0; d < dim; d++) centroids[c][d] = sums[c][d] / counts[c]
+      const inv = 1 / counts[c]
+      const sum = sums[c]
+      const cent = centroids[c]
+      for (let p = 0; p < dim; p++) cent[p] = sum[p] * inv
     }
     if (!changed && iter > 0) break
   }
@@ -215,15 +243,49 @@ function buildFeatures(
   return { trendRows, volRows }
 }
 
+export type ClassifyStatOptions = {
+  /** Inclusive start index (default 0). */
+  from?: number
+  /** Inclusive end index (default n-1). */
+  to?: number
+  /**
+   * Invoked after each processed bar chunk. Return false to abort early
+   * (partial pack still returned for filled indices).
+   */
+  shouldContinue?: () => boolean
+  /** Yield-friendly chunk size when used with classifyStatRegimeAsync. */
+  chunkSize?: number
+  onChunk?: (done: number, total: number) => void | Promise<void>
+}
+
+function emptyPack(n: number): RegimeSeriesPack {
+  const trend = fillStr(n)
+  const vol = fillStr(n)
+  const emptyDiag = fillNull(n)
+  return {
+    trend,
+    vol,
+    trendPrimary: trend,
+    volPrimary: vol,
+    adx: emptyDiag,
+    atrPercentile: emptyDiag,
+    bbBandwidthPercentile: emptyDiag,
+    confidence: fillNull(n),
+  }
+}
+
 /**
  * Causal statistical regimes. At each bar t:
  * - features use only bars ≤ t
  * - k-means fit on rows in [t-fitWindow+1, t]
  * - assign only the current row; labels mapped by sorted centroids
+ *
+ * Optional `from`/`to` only fills that index range (labels match a full run).
  */
 export function classifyStatRegime(
   bars: Bar[],
   params: RegimeStatParams,
+  opts?: ClassifyStatOptions,
 ): RegimeSeriesPack {
   const n = bars.length
   const trend = fillStr(n)
@@ -244,40 +306,40 @@ export function classifyStatRegime(
     }
   }
 
+  const from = Math.max(0, Math.min(n - 1, opts?.from ?? 0))
+  const to = Math.max(from, Math.min(n - 1, opts?.to ?? n - 1))
+
   const { trendRows, volRows } = buildFeatures(bars, params)
   const fitW = Math.max(params.minWarmup, params.fitWindow)
   const kT = Math.max(1, Math.min(5, Math.floor(params.kTrend) || 3))
   const kV = Math.max(1, Math.min(5, Math.floor(params.kVol) || 3))
 
-  for (let t = 0; t < n; t++) {
+  // Reused window buffers (avoid per-bar alloc of index arrays).
+  const tFeats: Vec[] = []
+  const vFeats: Vec[] = []
+
+  for (let t = from; t <= to; t++) {
+    if (opts?.shouldContinue && opts.shouldContinue() === false) break
     if (t + 1 < params.minWarmup) continue
     if (!trendRows[t] || !volRows[t]) continue
 
     const start = Math.max(0, t - fitW + 1)
-    const tIdx: number[] = []
-    const tFeats: Vec[] = []
-    const vIdx: number[] = []
-    const vFeats: Vec[] = []
+    tFeats.length = 0
+    vFeats.length = 0
     for (let i = start; i <= t; i++) {
-      if (trendRows[i]) {
-        tIdx.push(i)
-        tFeats.push(trendRows[i]!)
-      }
-      if (volRows[i]) {
-        vIdx.push(i)
-        vFeats.push(volRows[i]!)
-      }
+      if (trendRows[i]) tFeats.push(trendRows[i]!)
+      if (volRows[i]) vFeats.push(volRows[i]!)
     }
     if (tFeats.length < kT || vFeats.length < kV) continue
+
+    // Current row is always last when present in the window.
+    const curT = tFeats.length - 1
+    const curV = vFeats.length - 1
 
     const tKm = kMeans(tFeats, kT, params.maxIter, 0x71e + tFeats.length)
     const vKm = kMeans(vFeats, kV, params.maxIter, 0x51a + vFeats.length)
     const tMap = mapTrendClusters(tKm.centroids)
     const vMap = mapVolClusters(vKm.centroids)
-
-    const curT = tIdx.indexOf(t)
-    const curV = vIdx.indexOf(t)
-    if (curT < 0 || curV < 0) continue
 
     const tLab = tMap.get(tKm.assign[curT]) ?? 'lateral'
     const vLab = vMap.get(vKm.assign[curV]) ?? 'normal'
@@ -303,6 +365,100 @@ export function classifyStatRegime(
   // Silence unused export warning helpers in tree-shaking environments
   void TREND_LABELS
   void VOL_LABELS
+  void emptyPack
+
+  return {
+    trend,
+    vol,
+    trendPrimary: [...trend],
+    volPrimary: [...vol],
+    adx: emptyDiag,
+    atrPercentile: emptyDiag,
+    bbBandwidthPercentile: emptyDiag,
+    confidence,
+  }
+}
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setTimeout === 'function') setTimeout(resolve, 0)
+    else resolve()
+  })
+}
+
+/**
+ * Same labels as classifyStatRegime, but yields to the event loop every chunk
+ * so the UI can paint. Returns null if aborted via signal.
+ */
+export async function classifyStatRegimeAsync(
+  bars: Bar[],
+  params: RegimeStatParams,
+  opts?: ClassifyStatOptions & { signal?: { aborted?: boolean } },
+): Promise<RegimeSeriesPack | null> {
+  const n = bars.length
+  if (!n) return classifyStatRegime(bars, params)
+
+  const from = Math.max(0, Math.min(n - 1, opts?.from ?? 0))
+  const to = Math.max(from, Math.min(n - 1, opts?.to ?? n - 1))
+  const chunkSize = Math.max(50, opts?.chunkSize ?? 400)
+
+  const trend = fillStr(n)
+  const vol = fillStr(n)
+  const confidence = fillNull(n)
+  const emptyDiag = fillNull(n)
+
+  const { trendRows, volRows } = buildFeatures(bars, params)
+  const fitW = Math.max(params.minWarmup, params.fitWindow)
+  const kT = Math.max(1, Math.min(5, Math.floor(params.kTrend) || 3))
+  const kV = Math.max(1, Math.min(5, Math.floor(params.kVol) || 3))
+  const tFeats: Vec[] = []
+  const vFeats: Vec[] = []
+  const total = to - from + 1
+  let processed = 0
+
+  for (let t = from; t <= to; t++) {
+    if (opts?.signal?.aborted) return null
+    if (opts?.shouldContinue && opts.shouldContinue() === false) return null
+
+    if (t + 1 >= params.minWarmup && trendRows[t] && volRows[t]) {
+      const start = Math.max(0, t - fitW + 1)
+      tFeats.length = 0
+      vFeats.length = 0
+      for (let i = start; i <= t; i++) {
+        if (trendRows[i]) tFeats.push(trendRows[i]!)
+        if (volRows[i]) vFeats.push(volRows[i]!)
+      }
+      if (tFeats.length >= kT && vFeats.length >= kV) {
+        const curT = tFeats.length - 1
+        const curV = vFeats.length - 1
+        const tKm = kMeans(tFeats, kT, params.maxIter, 0x71e + tFeats.length)
+        const vKm = kMeans(vFeats, kV, params.maxIter, 0x51a + vFeats.length)
+        const tMap = mapTrendClusters(tKm.centroids)
+        const vMap = mapVolClusters(vKm.centroids)
+        trend[t] = tMap.get(tKm.assign[curT]) ?? 'lateral'
+        vol[t] = vMap.get(vKm.assign[curV]) ?? 'normal'
+
+        const rowT = trendRows[t]!
+        const cT = tKm.centroids[tKm.assign[curT]]
+        const dOwn = Math.sqrt(dist2(rowT, cT))
+        let dOther = Infinity
+        for (let c = 0; c < tKm.centroids.length; c++) {
+          if (c === tKm.assign[curT]) continue
+          dOther = Math.min(dOther, Math.sqrt(dist2(rowT, tKm.centroids[c])))
+        }
+        confidence[t] =
+          dOther === Infinity
+            ? 0.6
+            : Math.min(1, Math.max(0.2, dOther / (dOwn + dOther + 1e-9)))
+      }
+    }
+
+    processed += 1
+    if (processed % chunkSize === 0) {
+      opts?.onChunk?.(processed, total)
+      await yieldToMain()
+    }
+  }
 
   return {
     trend,

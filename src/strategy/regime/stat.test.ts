@@ -100,4 +100,23 @@ describe('classifyStatRegime', () => {
     expect(a.trend).toEqual(b.trend)
     expect(a.vol).toEqual(b.vol)
   })
+
+  it('range classify matches full-run labels in that window', () => {
+    const bars = makeBars(200)
+    const params = defaultRegimeStatParams({
+      minWarmup: 40,
+      fitWindow: 70,
+      featureWindow: 10,
+      maxIter: 8,
+    })
+    const full = classifyStatRegime(bars, params)
+    const from = 120
+    const to = 180
+    const part = classifyStatRegime(bars, params, { from, to })
+    for (let i = from; i <= to; i++) {
+      expect(part.trend[i]).toBe(full.trend[i])
+      expect(part.vol[i]).toBe(full.vol[i])
+      expect(part.confidence[i]).toBe(full.confidence[i])
+    }
+  })
 })

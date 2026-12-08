@@ -650,11 +650,17 @@ export default function App() {
   const isBuiltinRci = active.engine === 'rci_dca'
   const isBuilder = active.engine === 'builder'
 
+  const barsTimeIndex = useMemo(() => {
+    const m = new Map<number, number>()
+    for (let i = 0; i < bars.length; i++) m.set(bars[i].time, i)
+    return m
+  }, [bars])
+
   const crosshairBarIndex = useMemo(() => {
     if (!crosshair || !bars.length) return null
-    const idx = bars.findIndex((b) => b.time === crosshair.time)
-    return idx >= 0 ? idx : null
-  }, [crosshair, bars])
+    const idx = barsTimeIndex.get(crosshair.time)
+    return idx !== undefined ? idx : null
+  }, [crosshair, bars.length, barsTimeIndex])
 
   const regimeShades = useMemo(() => {
     if (!regimeShade.enabled || !regimeSnap || !bars.length) return undefined
@@ -693,8 +699,8 @@ export default function App() {
       setConditionDebugError(null)
       return
     }
-    const idx = bars.findIndex((b) => b.time === crosshairTime)
-    if (idx < 0) {
+    const idx = barsTimeIndex.get(crosshairTime)
+    if (idx === undefined) {
       setConditionDebug(null)
       return
     }
@@ -707,7 +713,7 @@ export default function App() {
         err instanceof Error ? err.message : String(err),
       )
     }
-  }, [isBuilder, crosshairTime, bars, builderSpec])
+  }, [isBuilder, crosshairTime, bars, barsTimeIndex, builderSpec])
 
   function toggleIndicator(id: string) {
     setIndicatorVisibility((prev) => ({

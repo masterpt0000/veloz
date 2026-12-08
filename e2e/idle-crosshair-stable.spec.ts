@@ -13,6 +13,11 @@ test('crosshair panels stay stable while mouse is idle', async ({ page }) => {
   if (await regimeBtn.isVisible()) {
     await regimeBtn.click()
     await page.locator('.regime-panel').waitFor({ state: 'visible' })
+    // Async/chunked stat must finish before idle thrash sampling.
+    await expect(page.locator('.regime-panel')).not.toContainText(
+      /a calcular/i,
+      { timeout: 60_000 },
+    )
   }
 
   const chart = page.locator('.chart-pane')

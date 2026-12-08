@@ -1,12 +1,15 @@
 /**
  * "Identificar regime" panel — current trend/vol per method, diagnostics,
  * mini timeline, and shading controls.
+ *
+ * Heavy stat (k-means) work runs async/chunked and is cached by bars+params.
+ * Shade-only mode computes just the selected method.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Bar, Timeframe } from '../types'
 import {
-  computeAllMethodsSnapshot,
+  computeMethodsSnapshotAsync,
   defaultBuilderRegime,
   type RegimeMethod,
   type RegimePanelSnapshot,
@@ -42,6 +45,8 @@ const METHOD_LABEL: Record<RegimeMethod, string> = {
   mtf: 'Multi-TF',
 }
 
+const TIMELINE_BARS = 120
+
 function fmtPct(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return '—'
   return v.toFixed(1)
@@ -56,46 +61,52 @@ function MethodCard({
   title,
   pack,
   index,
+  loading,
 }: {
   title: string
   pack: RegimeSeriesPack
   index: number
+  loading?: boolean
 }) {
   const trend = pack.trend[index] ?? pack.trendPrimary[index] ?? '—'
   const vol = pack.vol[index] ?? pack.volPrimary[index] ?? '—'
   return (
     <div className="regime-method-card">
       <h4>{title}</h4>
-      <dl className="regime-dl">
-        <div>
-          <dt>Tendência</dt>
-          <dd>
-            <code>{trend}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>Volatilidade</dt>
-          <dd>
-            <code>{vol}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>Confiança</dt>
-          <dd>{fmtConf(pack.confidence[index])}</dd>
-        </div>
-        <div>
-          <dt>ADX</dt>
-          <dd>{fmtPct(pack.adx[index])}</dd>
-        </div>
-        <div>
-          <dt>ATR %ile</dt>
-          <dd>{fmtPct(pack.atrPercentile[index])}</dd>
-        </div>
-        <div>
-          <dt>BB bw %ile</dt>
-          <dd>{fmtPct(pack.bbBandwidthPercentile[index])}</dd>
-        </div>
-      </dl>
+      {loading && trend === '—' ? (
+        <p className="muted">A calcular…</p>
+      ) : (
+        <dl className="regime-dl">
+          <div>
+            <dt>Tendência</dt>
+            <dd>
+              <code>{trend}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Volatilidade</dt>
+            <dd>
+              <code>{vol}</code>
+            </dd>
+          </div>
+          <div>
+            <dt>Confiança</dt>
+            <dd>{fmtConf(pack.confidence[index])}</dd>
+          </div>
+          <div>
+            <dt>ADX</dt>
+            <dd>{fmtPct(pack.adx[index])}</dd>
+          </div>
+          <div>
+            <dt>ATR %ile</dt>
+            <dd>{fmtPct(pack.atrPercentile[index])}</dd>
+          </div>
+          <div>
+            <dt>BB bw %ile</dt>
+            <dd>{fmtPct(pack.bbBandwidthPercentile[index])}</dd>
+          </div>
+        </dl>
+      )}
       <MiniTimeline pack={pack} field="trend" />
     </div>
   )
@@ -139,6 +150,16 @@ function MiniTimeline({
   )
 }
 
+function methodsNeeded(
+  open: boolean,
+  forceCompute: boolean,
+  shade: RegimeShadeConfig,
+): RegimeMethod[] {
+  if (open) return ['rules', 'stat', 'mtf']
+  if (forceCompute && shade.enabled) return [shade.method]
+  return []
+}
+
 export function RegimeIdentifyPanel({
   open,
   onClose,
@@ -152,21 +173,139 @@ export function RegimeIdentifyPanel({
 }: RegimeIdentifyPanelProps) {
   const [adxTrend, setAdxTrend] = useState(25)
   const [adxRange, setAdxRange] = useState(20)
+  const [snap, setSnap] = useState<RegimePanelSnapshot | null>(null)
+  const [statPhase, setStatPhase] = useState<'idle' | 'loading' | 'ready'>(
+    'idle',
+  )
+  const onSnapshotRef = useRef(onSnapshot)
+  onSnapshotRef.current = onSnapshot
+  const snapRef = useRef<RegimePanelSnapshot | null>(null)
+  snapRef.current = snap
+  const hoverFillRef = useRef(0)
 
-  const snap = useMemo(() => {
-    if (!bars.length || (!open && !forceCompute)) return null
-    return computeAllMethodsSnapshot(bars, chartTimeframe, {
+  useEffect(() => {
+    const methods = methodsNeeded(open, forceCompute, shade)
+    if (!bars.length || !methods.length) {
+      setSnap(null)
+      setStatPhase('idle')
+      onSnapshotRef.current?.(null)
+      return
+    }
+
+    const signal = { aborted: false }
+    const template = {
       rules: {
         ...defaultBuilderRegime('rules').rules,
         adxTrendThreshold: adxTrend,
         adxRangeThreshold: adxRange,
       },
-    })
-  }, [bars, chartTimeframe, adxTrend, adxRange, open, forceCompute])
+    }
 
+    // Panel open without full-series shade for stat: only recent bars (+ hover later).
+    const shadeNeedsFullStat =
+      forceCompute && shade.enabled && shade.method === 'stat'
+    const statRange =
+      methods.includes('stat') && open && !shadeNeedsFullStat
+        ? {
+            from: Math.max(0, bars.length - TIMELINE_BARS),
+            to: bars.length - 1,
+          }
+        : undefined
+
+    if (methods.includes('stat')) setStatPhase('loading')
+
+    void computeMethodsSnapshotAsync(
+      bars,
+      chartTimeframe,
+      template,
+      methods,
+      {
+        signal,
+        statRange,
+        onProgress: (partial, phase) => {
+          if (signal.aborted) return
+          setSnap(partial)
+          onSnapshotRef.current?.(partial)
+          if (phase === 'stat' || phase === 'done') setStatPhase('ready')
+        },
+      },
+    ).then((final) => {
+      if (signal.aborted || !final) return
+      setSnap(final)
+      onSnapshotRef.current?.(final)
+      if (methods.includes('stat')) setStatPhase('ready')
+    })
+
+    return () => {
+      signal.aborted = true
+    }
+  }, [
+    bars,
+    chartTimeframe,
+    adxTrend,
+    adxRange,
+    open,
+    forceCompute,
+    shade.enabled,
+    shade.method,
+  ])
+
+  // Fill a single hovered bar for sparse stat packs (panel open, no full shade).
   useEffect(() => {
-    onSnapshot?.(snap)
-  }, [snap, onSnapshot])
+    const current = snapRef.current
+    if (!open || !current || !bars.length) return
+    if (crosshairIndex == null || crosshairIndex < 0) return
+    if (current.stat.trend[crosshairIndex] != null) return
+    if (statPhase === 'loading') return
+
+    const idx = crosshairIndex
+    const gen = ++hoverFillRef.current
+    const template = {
+      rules: {
+        ...defaultBuilderRegime('rules').rules,
+        adxTrendThreshold: adxTrend,
+        adxRangeThreshold: adxRange,
+      },
+    }
+    void computeMethodsSnapshotAsync(bars, chartTimeframe, template, ['stat'], {
+      statRange: { from: idx, to: idx },
+    }).then((part) => {
+      if (!part || gen !== hoverFillRef.current) return
+      const prev = snapRef.current
+      if (!prev || prev.stat.trend[idx] != null) return
+      const trend = prev.stat.trend.slice()
+      const vol = prev.stat.vol.slice()
+      const trendPrimary = prev.stat.trendPrimary.slice()
+      const volPrimary = prev.stat.volPrimary.slice()
+      const confidence = prev.stat.confidence.slice()
+      trend[idx] = part.stat.trend[idx]
+      vol[idx] = part.stat.vol[idx]
+      trendPrimary[idx] = part.stat.trendPrimary[idx]
+      volPrimary[idx] = part.stat.volPrimary[idx]
+      confidence[idx] = part.stat.confidence[idx]
+      const next: RegimePanelSnapshot = {
+        ...prev,
+        stat: {
+          ...prev.stat,
+          trend,
+          vol,
+          trendPrimary,
+          volPrimary,
+          confidence,
+        },
+      }
+      setSnap(next)
+      onSnapshotRef.current?.(next)
+    })
+  }, [
+    open,
+    bars,
+    chartTimeframe,
+    crosshairIndex,
+    adxTrend,
+    adxRange,
+    statPhase,
+  ])
 
   if (!open) return null
 
@@ -183,6 +322,7 @@ export function RegimeIdentifyPanel({
           <p className="muted">
             Tendência + volatilidade · regras / estatístico / multi-TF · barra{' '}
             {idx + 1}/{bars.length || 0}
+            {statPhase === 'loading' ? ' · a calcular estatístico…' : ''}
           </p>
         </div>
         <button type="button" className="btn ghost" onClick={onClose}>
@@ -246,11 +386,16 @@ export function RegimeIdentifyPanel({
       </div>
 
       {!snap ? (
-        <p className="muted">Sem barras para classificar.</p>
+        <p className="muted">A classificar regimes…</p>
       ) : (
         <div className="regime-methods-grid">
           <MethodCard title={METHOD_LABEL.rules} pack={snap.rules} index={idx} />
-          <MethodCard title={METHOD_LABEL.stat} pack={snap.stat} index={idx} />
+          <MethodCard
+            title={METHOD_LABEL.stat}
+            pack={snap.stat}
+            index={idx}
+            loading={statPhase === 'loading'}
+          />
           <MethodCard title={METHOD_LABEL.mtf} pack={snap.mtf} index={idx} />
         </div>
       )}
