@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -172,12 +172,13 @@ def patch_bot(
     return bot.public_dict()
 
 
-@app.delete("/bots/{bot_id}", status_code=204)
-def remove_bot(bot_id: str, _: None = Depends(require_api_key)) -> None:
+@app.delete("/bots/{bot_id}")
+def remove_bot(bot_id: str, _: None = Depends(require_api_key)) -> Response:
     try:
         bot_store.delete_bot(bot_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="bot not found") from None
+    return Response(status_code=204)
 
 
 def main() -> None:
