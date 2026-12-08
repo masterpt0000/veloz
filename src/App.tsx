@@ -1120,34 +1120,32 @@ export default function App() {
               />
             </>
           )}
-          {pane !== 'builder' && (
-            <MultiScanPanel
-              symbols={chartSymbols}
-              barCount={barCount}
-              initialCapital={INITIAL_CAPITAL}
-              resolveRun={() => {
-                const runCode = resolveRunCode(active)
-                const builtinParams =
-                  active.engine === 'rci_dca'
-                    ? active.rciDcaParams
-                    : active.engine === 'builder'
-                      ? (active.builderSpec ?? builderSpec)
-                      : undefined
-                return {
-                  code: runCode,
-                  builtin: active.engine,
-                  builtinParams: builtinParams as
-                    | Record<string, unknown>
-                    | undefined,
-                }
-              }}
-              onOpenCell={(nextSymbolId, nextTf) => {
-                setSymbolId(nextSymbolId)
-                setTimeframe(nextTf)
-                setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
-              }}
-            />
-          )}
+          <MultiScanPanel
+            symbols={chartSymbols}
+            barCount={barCount}
+            initialCapital={INITIAL_CAPITAL}
+            resolveRun={() => {
+              const runCode = resolveRunCode(active)
+              const builtinParams =
+                active.engine === 'rci_dca'
+                  ? active.rciDcaParams
+                  : active.engine === 'builder'
+                    ? (active.builderSpec ?? builderSpec)
+                    : undefined
+              return {
+                code: runCode,
+                builtin: active.engine,
+                builtinParams: builtinParams as
+                  | Record<string, unknown>
+                  | undefined,
+              }
+            }}
+            onOpenCell={(nextSymbolId, nextTf) => {
+              setSymbolId(nextSymbolId)
+              setTimeframe(nextTf)
+              setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
+            }}
+          />
           <ResultsPanel
             result={result}
             error={error}
