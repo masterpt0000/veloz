@@ -1198,19 +1198,41 @@ function debugEvalRule(
   }
 }
 
-/**
- * Evaluate entry/exit rule trees at a single bar for crosshair debugging.
- * Reuses the same series / variables / session filters as the backtest engine.
- */
-export function explainBuilderAtBar(
-  bars: Bar[],
-  rawSpec: unknown,
-  barIndex: number,
-): ConditionDebugReport {
-  debugSeq = 0
+/** Prepared explain context — reused across crosshair moves for the same bars/spec. */
+type ExplainContext = {
+  bars: Bar[]
+  specKey: string
+  barsArr: BarArrays
+  series: SeriesMap
+  regimes: RegimeSeriesMap
+  ordered: string[]
+  byVar: VarKindMap
+  compiled: ReturnType<typeof compileVariables>
+  numSeries: Map<string, (number | null)[]>
+  boolSeries: Map<string, boolean[]>
+  /** Variables filled for indices 0..filledUntil inclusive; -1 = none. */
+  filledUntil: number
+  longE: EvalRule | null
+  shortE: EvalRule | null
+  exitLE: EvalRule | null
+  exitSE: EvalRule | null
+  posCfg: VelozBuilderSpec['position']
+}
+
+let explainCtx: ExplainContext | null = null
+
+function explainSpecKey(spec: VelozBuilderSpec): string {
+  return JSON.stringify(spec)
+}
+
+function getExplainContext(bars: Bar[], rawSpec: unknown): ExplainContext {
   const spec = normalizeBuilderSpec(rawSpec)
+  const key = explainSpecKey(spec)
+  if (explainCtx && explainCtx.bars === bars && explainCtx.specKey === key) {
+    return explainCtx
+  }
+
   const n = bars.length
-  const i = Math.max(0, Math.min(n - 1, Math.floor(barIndex)))
   const barsArr: BarArrays = {
     open: bars.map((b) => b.open),
     high: bars.map((b) => b.high),
@@ -1233,32 +1255,10 @@ export function explainBuilderAtBar(
   const byVar = compiled.kinds
 
   const numSeries = new Map<string, (number | null)[]>()
-  const boolSeries = new Map<string, boolean[]>()
+  const boolMap = new Map<string, boolean[]>()
   for (const [name, kind] of byVar) {
     if (kind === 'num') numSeries.set(name, new Array(n).fill(null))
-    else boolSeries.set(name, new Array(n).fill(false))
-  }
-
-  // Replay variables up to bar i so lookbacks on bool/num series work.
-  for (let j = 0; j <= i; j++) {
-    const env: VarEnv = { bool: new Map(), numSeries, boolSeries }
-    for (const name of ordered.order) {
-      const kind = byVar.get(name)
-      if (kind === 'num') {
-        const operand = compiled.nums.get(name)!
-        numSeries.get(name)![j] = resolveOp(operand, j, barsArr, series, env)
-      } else if (kind === 'bool') {
-        const tree = compiled.bools.get(name)!
-        const b = evalRule(tree, j, barsArr, series, env, regimes)
-        env.bool.set(name, b)
-        boolSeries.get(name)![j] = b
-      }
-    }
-  }
-
-  const env: VarEnv = { bool: new Map(), numSeries, boolSeries }
-  for (const [name, kind] of byVar) {
-    if (kind === 'bool') env.bool.set(name, boolSeries.get(name)![i] === true)
+    else boolMap.set(name, new Array(n).fill(false))
   }
 
   const longE = resolveRule(
@@ -1294,6 +1294,71 @@ export function explainBuilderAtBar(
     regimeList,
   )
 
+  explainCtx = {
+    bars,
+    specKey: key,
+    barsArr,
+    series,
+    regimes,
+    ordered: ordered.order,
+    byVar,
+    compiled,
+    numSeries,
+    boolSeries: boolMap,
+    filledUntil: -1,
+    longE,
+    shortE,
+    exitLE,
+    exitSE,
+    posCfg: spec.position,
+  }
+  return explainCtx
+}
+
+function fillExplainVariables(ctx: ExplainContext, upTo: number): void {
+  if (upTo <= ctx.filledUntil) return
+  const { barsArr, series, regimes, ordered, byVar, compiled, numSeries, boolSeries } =
+    ctx
+  for (let j = ctx.filledUntil + 1; j <= upTo; j++) {
+    const env: VarEnv = { bool: new Map(), numSeries, boolSeries }
+    for (const name of ordered) {
+      const kind = byVar.get(name)
+      if (kind === 'num') {
+        const operand = compiled.nums.get(name)!
+        numSeries.get(name)![j] = resolveOp(operand, j, barsArr, series, env)
+      } else if (kind === 'bool') {
+        const tree = compiled.bools.get(name)!
+        const b = evalRule(tree, j, barsArr, series, env, regimes)
+        env.bool.set(name, b)
+        boolSeries.get(name)![j] = b
+      }
+    }
+  }
+  ctx.filledUntil = upTo
+}
+
+/**
+ * Evaluate entry/exit rule trees at a single bar for crosshair debugging.
+ * Reuses the same series / variables / session filters as the backtest engine.
+ * Caches series/regimes/compiled rules across crosshair moves for the same bars+spec.
+ */
+export function explainBuilderAtBar(
+  bars: Bar[],
+  rawSpec: unknown,
+  barIndex: number,
+): ConditionDebugReport {
+  debugSeq = 0
+  const n = bars.length
+  const i = Math.max(0, Math.min(n - 1, Math.floor(barIndex)))
+  const ctx = getExplainContext(bars, rawSpec)
+  fillExplainVariables(ctx, i)
+
+  const { barsArr, series, regimes, byVar, numSeries, boolSeries } = ctx
+  const env: VarEnv = { bool: new Map(), numSeries, boolSeries }
+  for (const [name, kind] of byVar) {
+    if (kind === 'bool') env.bool.set(name, boolSeries.get(name)![i] === true)
+  }
+
   const makeRule = (
     key: RuleDebug['key'],
     title: string,
@@ -1312,7 +1377,7 @@ export function explainBuilderAtBar(
     }
   }
 
-  const posCfg = spec.position
+  const posCfg = ctx.posCfg
   const sessionAllowed = allowsSessionEntry(bars[i]?.time ?? 0, {
     timezone: sanitizeTimeZone(posCfg.timezone),
     weekdays: posCfg.weekdays,
@@ -1326,10 +1391,10 @@ export function explainBuilderAtBar(
     time: bars[i]?.time ?? 0,
     sessionAllowed,
     rules: [
-      makeRule('long', 'Entrada long', longE),
-      makeRule('short', 'Entrada short', shortE),
-      makeRule('exitLong', 'Saída long', exitLE),
-      makeRule('exitShort', 'Saída short', exitSE),
+      makeRule('long', 'Entrada long', ctx.longE),
+      makeRule('short', 'Entrada short', ctx.shortE),
+      makeRule('exitLong', 'Saída long', ctx.exitLE),
+      makeRule('exitShort', 'Saída short', ctx.exitSE),
     ],
   }
 }

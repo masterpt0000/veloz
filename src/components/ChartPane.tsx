@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   CandlestickSeries,
   ColorType,
@@ -578,7 +578,10 @@ export function ChartPane({
     onCrosshairRef.current?.(overlay)
   }, [overlay])
 
-  const shadeRuns = buildShadeRuns(regimeShades, bars)
+  const shadeRuns = useMemo(
+    () => buildShadeRuns(regimeShades, bars),
+    [regimeShades, bars],
+  )
 
   return (
     <div className="chart-pane-wrap">
