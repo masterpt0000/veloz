@@ -9,7 +9,10 @@ import {
   createLiveBot,
   deleteLiveBot,
   fetchLiveAccount,
+  fetchLiveBotDetail,
   fetchLiveHealth,
+  fetchLiveSummary,
+  formatPnl,
   getLiveApiKey,
   listLiveBots,
   liveApiBaseUrl,
@@ -17,9 +20,11 @@ import {
   probeLiveApi,
   setLiveApiKey,
   type LiveBot,
+  type LiveBotDetail,
   type LiveBotMode,
   type LiveHealth,
   type LiveSizingMode,
+  type LiveSummary,
 } from '../data/liveApi'
 
 export interface LiveRunConfig {
@@ -34,6 +39,53 @@ interface LiveTradePanelProps {
   resolveRun: () => LiveRunConfig
 }
 
+function fmtTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('pt-PT', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+}
+
+function EquitySpark({
+  points,
+}: {
+  points: Array<{ at: string; equity: number }>
+}) {
+  if (points.length < 2) {
+    return <p className="muted">Sem curva de equity ainda.</p>
+  }
+  const vals = points.map((p) => p.equity)
+  const min = Math.min(...vals)
+  const max = Math.max(...vals)
+  const span = max - min || 1
+  const w = 320
+  const h = 72
+  const pad = 4
+  const path = points
+    .map((p, i) => {
+      const x = pad + (i / (points.length - 1)) * (w - pad * 2)
+      const y = h - pad - ((p.equity - min) / span) * (h - pad * 2)
+      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    .join(' ')
+  return (
+    <svg
+      className="live-equity-spark"
+      viewBox={`0 0 ${w} ${h}`}
+      role="img"
+      aria-label="Curva de equity do bot"
+    >
+      <path d={path} fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
 export function LiveTradePanel({
   symbolId,
   timeframe,
@@ -42,6 +94,7 @@ export function LiveTradePanel({
   const [open, setOpen] = useState(false)
   const [keyDraft, setKeyDraft] = useState(() => getLiveApiKey())
   const [bots, setBots] = useState<LiveBot[]>([])
+  const [summary, setSummary] = useState<LiveSummary | null>(null)
   const [health, setHealth] = useState<LiveHealth | null>(null)
   const [accountNote, setAccountNote] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -49,6 +102,9 @@ export function LiveTradePanel({
   const [sizingMode, setSizingMode] = useState<LiveSizingMode>('fixed_usdt')
   const [sizingValue, setSizingValue] = useState(50)
   const [mode, setMode] = useState<LiveBotMode>('dry_run')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [detail, setDetail] = useState<LiveBotDetail | null>(null)
+  const [detailError, setDetailError] = useState<string | null>(null)
 
   async function refresh() {
     setError(null)
@@ -62,13 +118,15 @@ export function LiveTradePanel({
       return
     }
     try {
-      const [nextBots, nextHealth, account] = await Promise.all([
+      const [nextBots, nextHealth, account, nextSummary] = await Promise.all([
         listLiveBots(),
         fetchLiveHealth(),
         fetchLiveAccount().catch(() => null),
+        fetchLiveSummary().catch(() => null),
       ])
       setBots(nextBots)
       setHealth(nextHealth)
+      setSummary(nextSummary)
       if (account?.configured && account.availableUsdt != null) {
         setAccountNote(`USDT disponível ≈ ${account.availableUsdt.toFixed(2)}`)
       } else {
@@ -79,12 +137,37 @@ export function LiveTradePanel({
     }
   }
 
+  async function refreshDetail(botId: string) {
+    setDetailError(null)
+    try {
+      const d = await fetchLiveBotDetail(botId, {
+        tradesLimit: 100,
+        ordersLimit: 100,
+        eventsLimit: 50,
+        equityLimit: 300,
+      })
+      setDetail(d)
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   useEffect(() => {
     if (!open) return
     void refresh()
     const t = window.setInterval(() => void refresh(), 12_000)
     return () => window.clearInterval(t)
   }, [open])
+
+  useEffect(() => {
+    if (!open || !selectedId) {
+      setDetail(null)
+      return
+    }
+    void refreshDetail(selectedId)
+    const t = window.setInterval(() => void refreshDetail(selectedId), 12_000)
+    return () => window.clearInterval(t)
+  }, [open, selectedId])
 
   function saveKey() {
     setLiveApiKey(keyDraft)
@@ -102,7 +185,7 @@ export function LiveTradePanel({
     setBusy(true)
     setError(null)
     try {
-      await createLiveBot({
+      const bot = await createLiveBot({
         name: run.strategyName,
         strategyName: run.strategyName,
         symbol: symbolId,
@@ -113,6 +196,7 @@ export function LiveTradePanel({
         sizingMode,
         sizingValue,
       })
+      setSelectedId(bot.id)
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -126,6 +210,7 @@ export function LiveTradePanel({
     try {
       await patchLiveBot(bot.id, { enabled: !bot.enabled })
       await refresh()
+      if (selectedId === bot.id) await refreshDetail(bot.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -137,6 +222,10 @@ export function LiveTradePanel({
     setBusy(true)
     try {
       await deleteLiveBot(bot.id)
+      if (selectedId === bot.id) {
+        setSelectedId(null)
+        setDetail(null)
+      }
       await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -144,6 +233,8 @@ export function LiveTradePanel({
       setBusy(false)
     }
   }
+
+  const stats = summary
 
   return (
     <section className={`optimize-panel${open ? ' open' : ''}`}>
@@ -162,6 +253,7 @@ export function LiveTradePanel({
             Bots 24/7 no servidor LAN (m4st3r). O browser só fala com a live-api
             via chave de sessão — as keys Binance ficam no servidor. Entradas /
             saídas usam LIMIT maker (fallback market só no fecho, por defeito).
+            Clica num bot para ver trades, PnL e logs (dry-run incluído).
           </p>
 
           <label className="simple-field">
@@ -191,6 +283,43 @@ export function LiveTradePanel({
               {health.botCount}
               {accountNote ? ` · ${accountNote}` : ''}
             </p>
+          )}
+
+          {stats && (
+            <div className="live-summary" aria-label="Resumo agregado">
+              <div>
+                <span className="muted">Bots</span>
+                <strong>
+                  {stats.enabledCount}/{stats.botCount}
+                </strong>
+              </div>
+              <div>
+                <span className="muted">Trades</span>
+                <strong>{stats.tradeCount}</strong>
+              </div>
+              <div>
+                <span className="muted">Win rate</span>
+                <strong>{stats.winRatePct.toFixed(1)}%</strong>
+              </div>
+              <div>
+                <span className="muted">PnL realiz.</span>
+                <strong className={stats.realizedPnl >= 0 ? 'pnl-pos' : 'pnl-neg'}>
+                  {formatPnl(stats.realizedPnl)}
+                </strong>
+              </div>
+              <div>
+                <span className="muted">PnL aberto</span>
+                <strong className={stats.openPnl >= 0 ? 'pnl-pos' : 'pnl-neg'}>
+                  {formatPnl(stats.openPnl)}
+                </strong>
+              </div>
+              <div>
+                <span className="muted">Total</span>
+                <strong className={stats.totalPnl >= 0 ? 'pnl-pos' : 'pnl-neg'}>
+                  {formatPnl(stats.totalPnl)}
+                </strong>
+              </div>
+            </div>
           )}
 
           <div className="optimize-run-row">
@@ -245,57 +374,291 @@ export function LiveTradePanel({
           )}
 
           {bots.length > 0 && (
-            <div className="optimize-table-wrap">
-              <table className="optimize-table">
+            <div className="live-bots-wrap">
+              <table className="live-bots-table">
                 <thead>
                   <tr>
-                    <th>Nome</th>
-                    <th>Par</th>
-                    <th>TF</th>
+                    <th>Bot</th>
                     <th>Modo</th>
-                    <th>Desired</th>
-                    <th>Tracked</th>
+                    <th>Pos</th>
+                    <th>PnL</th>
                     <th>On</th>
                     <th />
                   </tr>
                 </thead>
                 <tbody>
-                  {bots.map((b) => (
-                    <tr key={b.id}>
-                      <td>
-                        {b.name}
-                        {b.last_error ? (
-                          <div className="muted">{b.last_error}</div>
-                        ) : null}
-                      </td>
-                      <td>{b.symbol}</td>
-                      <td>{b.timeframe}</td>
-                      <td>{b.mode}</td>
-                      <td>{b.desired}</td>
-                      <td>{b.tracked_side}</td>
-                      <td>{b.enabled ? 'sim' : 'não'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn ghost"
-                          disabled={busy}
-                          onClick={() => void toggleEnabled(b)}
+                  {bots.map((b) => {
+                    const st = b.stats
+                    const pos =
+                      b.position?.side && b.position.side !== 'flat'
+                        ? b.position.side
+                        : b.tracked_side
+                    const selected = selectedId === b.id
+                    return (
+                      <tr
+                        key={b.id}
+                        className={selected ? 'live-bot-row selected' : 'live-bot-row'}
+                        onClick={() =>
+                          setSelectedId((cur) => (cur === b.id ? null : b.id))
+                        }
+                      >
+                        <td>
+                          <div className="live-bot-name">{b.name}</div>
+                          <div className="muted live-bot-meta">
+                            {b.symbol} · {b.timeframe}
+                            {b.last_error ? ` · ${b.last_error}` : ''}
+                          </div>
+                        </td>
+                        <td>{b.mode === 'dry_run' ? 'dry' : 'live'}</td>
+                        <td>
+                          {pos}
+                          {b.desired !== pos ? (
+                            <span className="muted"> → {b.desired}</span>
+                          ) : null}
+                        </td>
+                        <td
+                          className={
+                            (st?.totalPnl ?? 0) >= 0 ? 'pnl-pos' : 'pnl-neg'
+                          }
                         >
-                          {b.enabled ? 'Pausar' : 'Retomar'}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn ghost"
-                          disabled={busy}
-                          onClick={() => void removeBot(b)}
+                          {formatPnl(st?.totalPnl)}
+                          <div className="muted">
+                            {st?.tradeCount ?? 0}t ·{' '}
+                            {(st?.winRatePct ?? 0).toFixed(0)}%
+                          </div>
+                        </td>
+                        <td>{b.enabled ? 'sim' : 'não'}</td>
+                        <td
+                          className="live-bot-actions"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          Remover
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            disabled={busy}
+                            onClick={() => void toggleEnabled(b)}
+                          >
+                            {b.enabled ? 'Pausar' : 'Retomar'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            disabled={busy}
+                            onClick={() => void removeBot(b)}
+                          >
+                            Remover
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {selectedId && (
+            <div className="live-bot-detail">
+              <div className="live-detail-head">
+                <h4>
+                  {detail?.name ?? 'Bot'} · detalhe
+                  {detail?.mode === 'dry_run' ? ' (dry-run)' : ''}
+                </h4>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => setSelectedId(null)}
+                >
+                  Fechar
+                </button>
+              </div>
+
+              {detailError && (
+                <p className="error-banner" role="alert">
+                  {detailError}
+                </p>
+              )}
+
+              {detail && (
+                <>
+                  <div className="live-detail-stats">
+                    <div>
+                      <span className="muted">Realizado</span>
+                      <strong
+                        className={
+                          detail.stats.realizedPnl >= 0 ? 'pnl-pos' : 'pnl-neg'
+                        }
+                      >
+                        {formatPnl(detail.stats.realizedPnl)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="muted">Aberto</span>
+                      <strong
+                        className={
+                          detail.stats.openPnl >= 0 ? 'pnl-pos' : 'pnl-neg'
+                        }
+                      >
+                        {formatPnl(detail.stats.openPnl)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="muted">Win rate</span>
+                      <strong>{detail.stats.winRatePct.toFixed(1)}%</strong>
+                    </div>
+                    <div>
+                      <span className="muted">Max DD</span>
+                      <strong>{detail.stats.maxDrawdownPct.toFixed(2)}%</strong>
+                    </div>
+                    <div>
+                      <span className="muted">Equity</span>
+                      <strong>{detail.stats.equity.toFixed(2)}</strong>
+                    </div>
+                    <div>
+                      <span className="muted">Última eval</span>
+                      <strong>{fmtTime(detail.last_eval_at)}</strong>
+                    </div>
+                  </div>
+
+                  <div className="live-detail-block">
+                    <div className="block-label">Posição actual</div>
+                    {detail.position && detail.position.side !== 'flat' ? (
+                      <p>
+                        {detail.position.side} · qty {detail.position.qty} @{' '}
+                        {detail.position.entry_price}
+                        {detail.position.mark_price != null
+                          ? ` · mark ${detail.position.mark_price}`
+                          : ''}
+                        {detail.position.unrealized_pnl != null
+                          ? ` · uPnL ${formatPnl(detail.position.unrealized_pnl)}`
+                          : ''}
+                        {detail.position.reason
+                          ? ` · ${detail.position.reason}`
+                          : ''}
+                      </p>
+                    ) : (
+                      <p className="muted">Sem posição (flat).</p>
+                    )}
+                  </div>
+
+                  <div className="live-detail-block">
+                    <div className="block-label">Equity</div>
+                    <EquitySpark points={detail.equity} />
+                  </div>
+
+                  <div className="live-detail-block">
+                    <div className="block-label">
+                      Trades ({detail.trades.length})
+                    </div>
+                    {detail.trades.length === 0 ? (
+                      <p className="muted">Ainda sem trades fechados.</p>
+                    ) : (
+                      <div className="live-mini-table-wrap">
+                        <table className="live-mini-table">
+                          <thead>
+                            <tr>
+                              <th>Lado</th>
+                              <th>Entrada</th>
+                              <th>Saída</th>
+                              <th>PnL</th>
+                              <th>Fees</th>
+                              <th>Motivo</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detail.trades.map((t) => (
+                              <tr key={t.id}>
+                                <td>{t.side}</td>
+                                <td>
+                                  {t.entry_price}
+                                  <div className="muted">{fmtTime(t.entry_at)}</div>
+                                </td>
+                                <td>
+                                  {t.exit_price}
+                                  <div className="muted">{fmtTime(t.exit_at)}</div>
+                                </td>
+                                <td className={t.pnl >= 0 ? 'pnl-pos' : 'pnl-neg'}>
+                                  {formatPnl(t.pnl)}
+                                  <div className="muted">
+                                    {t.pnl_pct.toFixed(2)}%
+                                  </div>
+                                </td>
+                                <td>
+                                  {(t.entry_fee + t.exit_fee).toFixed(4)}
+                                </td>
+                                <td>
+                                  <div>{t.entry_reason}</div>
+                                  <div className="muted">{t.exit_reason}</div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="live-detail-block">
+                    <div className="block-label">
+                      Ordens ({detail.orders.length})
+                    </div>
+                    {detail.orders.length === 0 ? (
+                      <p className="muted">Sem ordens registadas.</p>
+                    ) : (
+                      <div className="live-mini-table-wrap">
+                        <table className="live-mini-table">
+                          <thead>
+                            <tr>
+                              <th>Quando</th>
+                              <th>Tipo</th>
+                              <th>Lado</th>
+                              <th>Preço</th>
+                              <th>Qty</th>
+                              <th>Fee</th>
+                              <th>Estado</th>
+                              <th>Motivo</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detail.orders.map((o) => (
+                              <tr key={o.id}>
+                                <td>{fmtTime(o.at)}</td>
+                                <td>
+                                  {o.kind}/{o.order_type}
+                                </td>
+                                <td>{o.side}</td>
+                                <td>{o.price}</td>
+                                <td>{o.qty}</td>
+                                <td>{o.fee.toFixed(4)}</td>
+                                <td>{o.status}</td>
+                                <td>{o.reason}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="live-detail-block">
+                    <div className="block-label">
+                      Eventos / logs ({detail.events.length})
+                    </div>
+                    {detail.events.length === 0 ? (
+                      <p className="muted">Sem eventos.</p>
+                    ) : (
+                      <ul className="live-events">
+                        {detail.events.map((ev, i) => (
+                          <li key={`${ev.at}-${i}`}>
+                            <span className="muted">{fmtTime(ev.at)}</span>{' '}
+                            {ev.message}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

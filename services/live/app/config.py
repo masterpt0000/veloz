@@ -47,6 +47,19 @@ class Settings(BaseSettings):
     close_market_fallback: bool = True
     recv_window_ms: int = 60_000
 
+    # Assumed maker fee for dry-run / when exchange fee is unknown.
+    maker_fee_rate: float = 0.0002
+    starting_equity: float = 10_000.0
+    max_trades_stored: int = 500
+    max_orders_stored: int = 500
+    max_equity_points: int = 2000
+    max_events_stored: int = 100
+    # HTTP query caps (detail / list slices).
+    max_trades_query: int = 200
+    max_orders_query: int = 200
+    max_equity_query: int = 500
+    max_events_query: int = 100
+
     state_path: str = "/data/live_bots.json"
 
     @field_validator("live_api_key")

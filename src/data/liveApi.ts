@@ -5,6 +5,78 @@ export type LiveSizingMode = 'pct_equity' | 'fixed_usdt'
 export type LiveEngine = 'builder' | 'rci_dca'
 export type LiveDesired = 'long' | 'short' | 'flat'
 
+export interface LiveBotStats {
+  tradeCount: number
+  winCount: number
+  lossCount: number
+  winRatePct: number
+  realizedPnl: number
+  openPnl: number
+  totalPnl: number
+  avgWin: number
+  avgLoss: number
+  maxDrawdownPct: number
+  equity: number
+  startingEquity: number
+}
+
+export interface LivePosition {
+  side: LiveDesired
+  qty: number
+  entry_price: number
+  entry_at: string
+  entry_fee?: number
+  notional_usdt?: number
+  reason?: string
+  dry_run?: boolean
+  unrealized_pnl?: number
+  mark_price?: number
+}
+
+export interface LiveOrder {
+  id: string
+  at: string
+  kind: 'entry' | 'exit' | string
+  side: 'BUY' | 'SELL' | string
+  order_type: string
+  price: number
+  qty: number
+  fee: number
+  status: string
+  reason: string
+  dry_run: boolean
+}
+
+export interface LiveTrade {
+  id: string
+  side: LiveDesired | string
+  entry_price: number
+  exit_price: number
+  qty: number
+  entry_at: string
+  exit_at: string
+  entry_fee: number
+  exit_fee: number
+  pnl: number
+  pnl_pct: number
+  entry_reason: string
+  exit_reason: string
+  dry_run: boolean
+  mode: string
+}
+
+export interface LiveEquityPoint {
+  at: string
+  equity: number
+  reason?: string
+}
+
+export interface LiveBotEvent {
+  at: string
+  message: string
+  [key: string]: unknown
+}
+
 export interface LiveBot {
   id: string
   name: string
@@ -23,7 +95,41 @@ export interface LiveBot {
   last_action: string | null
   strategy_name: string
   created_at: string
-  events: Array<Record<string, unknown>>
+  events: LiveBotEvent[]
+  stats?: LiveBotStats
+  position?: LivePosition | null
+}
+
+export interface LiveBotDetail extends LiveBot {
+  orders: LiveOrder[]
+  trades: LiveTrade[]
+  equity: LiveEquityPoint[]
+  stats: LiveBotStats
+  position: LivePosition | null
+}
+
+export interface LiveSummary {
+  botCount: number
+  enabledCount: number
+  tradeCount: number
+  winRatePct: number
+  realizedPnl: number
+  openPnl: number
+  totalPnl: number
+  bots: Array<{
+    id: string
+    name: string
+    symbol: string
+    timeframe: string
+    mode: LiveBotMode
+    enabled: boolean
+    desired: LiveDesired
+    tracked_side: LiveDesired
+    stats: LiveBotStats
+    position: LivePosition | null
+    last_error: string | null
+    last_eval_at: string | null
+  }>
 }
 
 export interface LiveHealth {
@@ -134,6 +240,35 @@ export async function listLiveBots(): Promise<LiveBot[]> {
   return data.bots || []
 }
 
+export async function fetchLiveSummary(): Promise<LiveSummary> {
+  const r = await liveFetch('/summary')
+  if (!r.ok) throw new Error(`summary HTTP ${r.status}`)
+  return (await r.json()) as LiveSummary
+}
+
+export async function fetchLiveBotDetail(
+  id: string,
+  opts?: {
+    tradesLimit?: number
+    ordersLimit?: number
+    eventsLimit?: number
+    equityLimit?: number
+  },
+): Promise<LiveBotDetail> {
+  const q = new URLSearchParams()
+  if (opts?.tradesLimit != null) q.set('tradesLimit', String(opts.tradesLimit))
+  if (opts?.ordersLimit != null) q.set('ordersLimit', String(opts.ordersLimit))
+  if (opts?.eventsLimit != null) q.set('eventsLimit', String(opts.eventsLimit))
+  if (opts?.equityLimit != null) q.set('equityLimit', String(opts.equityLimit))
+  const qs = q.toString()
+  const r = await liveFetch(`/bots/${id}/detail${qs ? `?${qs}` : ''}`)
+  if (!r.ok) {
+    const text = await r.text()
+    throw new Error(text || `bot detail HTTP ${r.status}`)
+  }
+  return (await r.json()) as LiveBotDetail
+}
+
 export interface CreateLiveBotBody {
   name?: string
   symbol: string
@@ -188,4 +323,10 @@ export async function deleteLiveBot(id: string): Promise<void> {
 
 export function liveApiBaseUrl(): string {
   return API_URL
+}
+
+export function formatPnl(n: number | undefined | null): string {
+  if (n == null || Number.isNaN(n)) return '—'
+  const sign = n > 0 ? '+' : ''
+  return `${sign}${n.toFixed(2)}`
 }

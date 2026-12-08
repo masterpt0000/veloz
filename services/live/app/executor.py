@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .binance_client import BinanceFuturesClient, BinanceFuturesError, client
@@ -13,6 +14,25 @@ log = logging.getLogger("live.executor")
 
 Side = Literal["BUY", "SELL"]
 Desired = Literal["long", "short", "flat"]
+
+
+@dataclass
+class FillEvent:
+    kind: Literal["entry", "exit"]
+    side: Side
+    price: float
+    qty: float
+    order_type: str
+    reason: str
+    dry_run: bool
+    status: Literal["filled", "failed"] = "filled"
+
+
+@dataclass
+class ReconcileResult:
+    tracked_side: Desired
+    fills: list[FillEvent] = field(default_factory=list)
+    mark_price: float = 0.0
 
 
 def _wait_fill(
@@ -43,8 +63,8 @@ def place_limit_entry(
     *,
     dry_run: bool,
     bc: BinanceFuturesClient = client,
-) -> tuple[bool, float]:
-    """BUY at bid / SELL at ask (maker). Returns (ok, entry_price)."""
+) -> tuple[bool, float, str]:
+    """BUY at bid / SELL at ask (maker). Returns (ok, entry_price, order_type)."""
     attempts = settings.entry_limit_attempts
     timeout = settings.entry_limit_timeout_s
     market_fallback = settings.entry_market_fallback
@@ -61,7 +81,7 @@ def place_limit_entry(
                 price,
                 attempt,
             )
-            return True, float(price)
+            return True, float(price), "LIMIT"
         try:
             order = bc.create_order(
                 symbol=symbol.upper(),
@@ -83,7 +103,7 @@ def place_limit_entry(
             except Exception:  # noqa: BLE001
                 avg = float(price)
             log.info("LIMIT entry filled ~%s (try %s)", avg, attempt)
-            return True, avg
+            return True, avg, "LIMIT"
         try:
             bc.cancel_order(symbol, order_id)
         except Exception:  # noqa: BLE001
@@ -93,8 +113,9 @@ def place_limit_entry(
 
     if market_fallback and not dry_run:
         log.warning("LIMIT entry timeout — MARKET fallback")
-        return _market_entry(symbol, side, quantity, bc=bc)
-    return False, 0.0
+        ok, avg = _market_entry(symbol, side, quantity, bc=bc)
+        return ok, avg, "MARKET"
+    return False, 0.0, "LIMIT"
 
 
 def place_limit_close(
@@ -104,8 +125,8 @@ def place_limit_close(
     *,
     dry_run: bool,
     bc: BinanceFuturesClient = client,
-) -> bool:
-    """Close with LIMIT reduceOnly (BUY closes short, SELL closes long)."""
+) -> tuple[bool, float, str, str]:
+    """Close with LIMIT reduceOnly. Returns (ok, price, qty_used, order_type)."""
     attempts = settings.close_limit_attempts
     timeout = settings.close_limit_timeout_s
     market_fallback = settings.close_market_fallback
@@ -114,7 +135,7 @@ def place_limit_close(
     for attempt in range(1, attempts + 1):
         pos = None if dry_run else bc.position(symbol)
         if not dry_run and pos is None:
-            return True
+            return True, 0.0, qty, "LIMIT"
         if pos is not None:
             qty = bc.round_qty(symbol, float(pos["qty"]))
         bid, ask = bc.book_ticker(symbol)
@@ -128,7 +149,7 @@ def place_limit_close(
                 price,
                 attempt,
             )
-            return True
+            return True, float(price), qty, "LIMIT"
         try:
             order = bc.create_order(
                 symbol=symbol.upper(),
@@ -151,7 +172,7 @@ def place_limit_close(
         order_id = int(order.get("orderId"))
         if _wait_fill(bc, symbol, order_id, timeout):
             log.info("LIMIT close filled @%s (try %s)", price, attempt)
-            return True
+            return True, float(price), qty, "LIMIT"
         try:
             bc.cancel_order(symbol, order_id)
         except Exception:  # noqa: BLE001
@@ -161,8 +182,14 @@ def place_limit_close(
 
     if market_fallback and not dry_run:
         log.warning("LIMIT close timeout — MARKET reduceOnly fallback")
-        return _market_close(symbol, side, qty, bc=bc)
-    return False
+        ok = _market_close(symbol, side, qty, bc=bc)
+        mark = 0.0
+        try:
+            mark = bc.mark_price(symbol)
+        except Exception:  # noqa: BLE001
+            pass
+        return ok, mark, qty, "MARKET"
+    return False, 0.0, qty, "LIMIT"
 
 
 def _market_entry(
@@ -223,39 +250,80 @@ def reconcile_to_desired(
     notional_usdt: float,
     dry_run: bool,
     tracked_side: Desired,
-) -> Desired:
+    open_qty: float | None = None,
+) -> ReconcileResult:
     """
     Move exchange (or dry-run tracked) position toward desired side.
-    Returns the resulting tracked side.
+    Returns tracked side plus fill events for the ledger.
     """
+    fills: list[FillEvent] = []
     current: Desired = tracked_side
+    mark = 0.0
+    try:
+        mark = client.mark_price(symbol)
+    except Exception:  # noqa: BLE001
+        pass
+
     if not dry_run:
         pos = client.position(symbol)
         current = pos["side"] if pos else "flat"
 
     if desired == current:
-        return current
+        return ReconcileResult(tracked_side=current, fills=fills, mark_price=mark)
 
     # Flatten first when flipping.
     if current != "flat" and desired != current:
         close_side: Side = "SELL" if current == "long" else "BUY"
         qty = "0"
         if dry_run:
-            qty = qty_for_notional(symbol, notional_usdt, client.mark_price(symbol))
+            ref = mark or client.mark_price(symbol)
+            if open_qty and open_qty > 0:
+                qty = client.round_qty(symbol, open_qty)
+            else:
+                qty = qty_for_notional(symbol, notional_usdt, ref)
         else:
             pos = client.position(symbol)
             if pos:
                 qty = client.round_qty(symbol, float(pos["qty"]))
-        ok = place_limit_close(symbol, close_side, qty, dry_run=dry_run)
+        ok, price, qty_used, order_type = place_limit_close(
+            symbol, close_side, qty, dry_run=dry_run
+        )
+        fills.append(
+            FillEvent(
+                kind="exit",
+                side=close_side,
+                price=price,
+                qty=float(qty_used),
+                order_type=order_type,
+                reason=f"close_{current}_to_{desired}",
+                dry_run=dry_run,
+                status="filled" if ok else "failed",
+            )
+        )
         if not ok:
-            return current
+            return ReconcileResult(tracked_side=current, fills=fills, mark_price=mark)
         current = "flat"
 
     if desired == "flat":
-        return "flat"
+        return ReconcileResult(tracked_side="flat", fills=fills, mark_price=mark)
 
     side: Side = "BUY" if desired == "long" else "SELL"
-    price = client.mark_price(symbol)
-    qty = qty_for_notional(symbol, notional_usdt, price)
-    ok, _ = place_limit_entry(symbol, side, qty, dry_run=dry_run)
-    return desired if ok else current
+    price_ref = mark or client.mark_price(symbol)
+    qty = qty_for_notional(symbol, notional_usdt, price_ref)
+    ok, entry_price, order_type = place_limit_entry(
+        symbol, side, qty, dry_run=dry_run
+    )
+    fills.append(
+        FillEvent(
+            kind="entry",
+            side=side,
+            price=entry_price,
+            qty=float(qty),
+            order_type=order_type,
+            reason=f"open_{desired}",
+            dry_run=dry_run,
+            status="filled" if ok else "failed",
+        )
+    )
+    tracked = desired if ok else current
+    return ReconcileResult(tracked_side=tracked, fills=fills, mark_price=mark or entry_price)
