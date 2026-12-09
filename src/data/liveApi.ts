@@ -2,8 +2,25 @@
 
 export type LiveBotMode = 'dry_run' | 'live'
 export type LiveSizingMode = 'pct_equity' | 'fixed_usdt'
+export type LiveSizingBasis = 'notional' | 'margin'
+export type LiveMarginType = 'ISOLATED' | 'CROSSED'
 export type LiveEngine = 'builder' | 'rci_dca'
 export type LiveDesired = 'long' | 'short' | 'flat'
+
+export const DEFAULT_LIVE_LEVERAGE = 5
+export const MIN_LIVE_LEVERAGE = 1
+export const MAX_LIVE_LEVERAGE = 125
+
+/** Resulting order notional from margin-or-notional sizing + leverage. */
+export function liveNotionalFromSizing(
+  sizingValue: number,
+  sizingBasis: LiveSizingBasis,
+  leverage: number,
+): number {
+  const base = Math.max(0, sizingValue)
+  const lev = Math.max(MIN_LIVE_LEVERAGE, Math.floor(leverage) || 1)
+  return sizingBasis === 'margin' ? base * lev : base
+}
 
 export interface LiveBotStats {
   tradeCount: number
@@ -87,6 +104,9 @@ export interface LiveBot {
   mode: LiveBotMode
   sizing_mode: LiveSizingMode
   sizing_value: number
+  sizing_basis?: LiveSizingBasis
+  leverage?: number
+  margin_type?: LiveMarginType
   enabled: boolean
   desired: LiveDesired
   tracked_side: LiveDesired
@@ -98,6 +118,14 @@ export interface LiveBot {
   events: LiveBotEvent[]
   stats?: LiveBotStats
   position?: LivePosition | null
+}
+
+export interface LiveFuturesMeta {
+  symbol: string
+  maxLeverage: number
+  minNotional: number
+  brackets: Array<Record<string, unknown>>
+  note: string | null
 }
 
 export interface LiveBotDetail extends LiveBot {
@@ -302,7 +330,21 @@ export interface CreateLiveBotBody {
   mode?: LiveBotMode
   sizingMode?: LiveSizingMode
   sizingValue?: number
+  sizingBasis?: LiveSizingBasis
+  leverage?: number
+  marginType?: LiveMarginType
   strategyName?: string
+}
+
+export async function fetchLiveFuturesMeta(
+  symbol: string,
+): Promise<LiveFuturesMeta> {
+  const r = await liveFetch(`/futures-meta/${encodeURIComponent(symbol)}`)
+  if (!r.ok) {
+    const text = await r.text()
+    throw new Error(text || `futures-meta HTTP ${r.status}`)
+  }
+  return (await r.json()) as LiveFuturesMeta
 }
 
 export async function createLiveBot(body: CreateLiveBotBody): Promise<LiveBot> {
@@ -325,6 +367,9 @@ export async function patchLiveBot(
     mode: LiveBotMode
     sizingMode: LiveSizingMode
     sizingValue: number
+    sizingBasis: LiveSizingBasis
+    leverage: number
+    marginType: LiveMarginType
   }>,
 ): Promise<LiveBot> {
   const r = await liveFetch(`/bots/${id}`, {

@@ -1616,6 +1616,21 @@ html[data-theme='dark'] .compare-runs-overlay {
   z-index: 1;
 }
 
+.live-sizing-hint {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.live-sizing-hint .error-inline {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+html[data-theme='dark'] .live-sizing-hint .error-inline {
+  color: #fca5a5;
+}
+
 .live-summary {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));

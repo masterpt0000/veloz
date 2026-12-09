@@ -7,22 +7,30 @@ import { useEffect, useState } from 'react'
 import type { BuiltinEngine, Timeframe } from '../types'
 import {
   createLiveBot,
+  DEFAULT_LIVE_LEVERAGE,
   deleteLiveBot,
   fetchLiveAccount,
   fetchLiveBotDetail,
+  fetchLiveFuturesMeta,
   fetchLiveHealth,
   fetchLiveSummary,
   formatPnl,
   getLiveApiKey,
   listLiveBots,
   liveApiBaseUrl,
+  liveNotionalFromSizing,
+  MAX_LIVE_LEVERAGE,
+  MIN_LIVE_LEVERAGE,
   patchLiveBot,
   probeLiveApi,
   setLiveApiKey,
   type LiveBot,
   type LiveBotDetail,
   type LiveBotMode,
+  type LiveFuturesMeta,
   type LiveHealth,
+  type LiveMarginType,
+  type LiveSizingBasis,
   type LiveSizingMode,
   type LiveSummary,
 } from '../data/liveApi'
@@ -101,10 +109,26 @@ export function LiveTradePanel({
   const [busy, setBusy] = useState(false)
   const [sizingMode, setSizingMode] = useState<LiveSizingMode>('fixed_usdt')
   const [sizingValue, setSizingValue] = useState(50)
+  const [sizingBasis, setSizingBasis] = useState<LiveSizingBasis>('notional')
+  const [leverage, setLeverage] = useState(DEFAULT_LIVE_LEVERAGE)
+  const [marginType, setMarginType] = useState<LiveMarginType>('ISOLATED')
+  const [futuresMeta, setFuturesMeta] = useState<LiveFuturesMeta | null>(null)
   const [mode, setMode] = useState<LiveBotMode>('dry_run')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<LiveBotDetail | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
+
+  const maxLeverage = Math.min(
+    MAX_LIVE_LEVERAGE,
+    Math.max(MIN_LIVE_LEVERAGE, futuresMeta?.maxLeverage ?? MAX_LIVE_LEVERAGE),
+  )
+  const resultingNotional = liveNotionalFromSizing(
+    sizingValue,
+    sizingBasis,
+    leverage,
+  )
+  const minNotional = futuresMeta?.minNotional ?? 5
+  const belowMinNotional = resultingNotional > 0 && resultingNotional < minNotional
 
   async function refresh() {
     setError(null)
@@ -160,6 +184,26 @@ export function LiveTradePanel({
   }, [open])
 
   useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const meta = await fetchLiveFuturesMeta(symbolId)
+        if (cancelled) return
+        setFuturesMeta(meta)
+        setLeverage((prev) =>
+          Math.min(prev, Math.max(MIN_LIVE_LEVERAGE, meta.maxLeverage || prev)),
+        )
+      } catch {
+        if (!cancelled) setFuturesMeta(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [open, symbolId])
+
+  useEffect(() => {
     if (!open || !selectedId) {
       setDetail(null)
       return
@@ -185,6 +229,10 @@ export function LiveTradePanel({
     setBusy(true)
     setError(null)
     try {
+      const clampedLev = Math.min(
+        maxLeverage,
+        Math.max(MIN_LIVE_LEVERAGE, Math.floor(leverage) || DEFAULT_LIVE_LEVERAGE),
+      )
       const bot = await createLiveBot({
         name: run.strategyName,
         strategyName: run.strategyName,
@@ -195,6 +243,9 @@ export function LiveTradePanel({
         mode,
         sizingMode,
         sizingValue,
+        sizingBasis,
+        leverage: clampedLev,
+        marginType,
       })
       setSelectedId(bot.id)
       await refresh()
@@ -336,6 +387,18 @@ export function LiveTradePanel({
               </select>
             </label>
             <label className="simple-field narrow">
+              <span>Valor =</span>
+              <select
+                value={sizingBasis}
+                onChange={(e) =>
+                  setSizingBasis(e.target.value as LiveSizingBasis)
+                }
+              >
+                <option value="notional">Notional</option>
+                <option value="margin">Margem</option>
+              </select>
+            </label>
+            <label className="simple-field narrow">
               <span>Valor</span>
               <input
                 type="number"
@@ -346,6 +409,34 @@ export function LiveTradePanel({
                   setSizingValue(Math.max(1, Number(e.target.value) || 1))
                 }
               />
+            </label>
+            <label className="simple-field narrow">
+              <span>Alavancagem</span>
+              <input
+                type="number"
+                min={MIN_LIVE_LEVERAGE}
+                max={maxLeverage}
+                step={1}
+                value={leverage}
+                onChange={(e) => {
+                  const n = Math.floor(Number(e.target.value) || 1)
+                  setLeverage(
+                    Math.min(maxLeverage, Math.max(MIN_LIVE_LEVERAGE, n)),
+                  )
+                }}
+              />
+            </label>
+            <label className="simple-field narrow">
+              <span>Margin</span>
+              <select
+                value={marginType}
+                onChange={(e) =>
+                  setMarginType(e.target.value as LiveMarginType)
+                }
+              >
+                <option value="ISOLATED">Isolated</option>
+                <option value="CROSSED">Cross</option>
+              </select>
             </label>
             <label className="simple-field narrow">
               <span>Modo</span>
@@ -360,12 +451,28 @@ export function LiveTradePanel({
             <button
               type="button"
               className="btn"
-              disabled={busy}
+              disabled={busy || belowMinNotional}
               onClick={() => void startBot()}
             >
               Arrancar bot ({symbolId} · {timeframe})
             </button>
           </div>
+
+          <p className="muted live-sizing-hint">
+            Notional resultante ≈ {resultingNotional.toFixed(2)} USDT
+            {sizingBasis === 'margin'
+              ? ` (${sizingValue} margem × ${leverage}x)`
+              : ` (valor = notional; alav. ${leverage}x na conta)`}
+            {futuresMeta
+              ? ` · máx. ${maxLeverage}x · minNotional ${minNotional}`
+              : ''}
+            {belowMinNotional ? (
+              <span className="error-inline">
+                {' '}
+                — abaixo do minNotional ({minNotional}).
+              </span>
+            ) : null}
+          </p>
 
           {error && (
             <p className="error-banner" role="alert">
@@ -405,7 +512,9 @@ export function LiveTradePanel({
                         <td>
                           <div className="live-bot-name">{b.name}</div>
                           <div className="muted live-bot-meta">
-                            {b.symbol} · {b.timeframe}
+                            {b.symbol} · {b.timeframe} ·{' '}
+                            {b.leverage ?? DEFAULT_LIVE_LEVERAGE}x{' '}
+                            {b.margin_type === 'CROSSED' ? 'cross' : 'iso'}
                             {b.last_error ? ` · ${b.last_error}` : ''}
                           </div>
                         </td>
@@ -517,6 +626,22 @@ export function LiveTradePanel({
                     <div>
                       <span className="muted">Última eval</span>
                       <strong>{fmtTime(detail.last_eval_at)}</strong>
+                    </div>
+                    <div>
+                      <span className="muted">Alavancagem</span>
+                      <strong>{detail.leverage ?? DEFAULT_LIVE_LEVERAGE}x</strong>
+                    </div>
+                    <div>
+                      <span className="muted">Margin</span>
+                      <strong>{detail.margin_type ?? 'ISOLATED'}</strong>
+                    </div>
+                    <div>
+                      <span className="muted">Sizing</span>
+                      <strong>
+                        {detail.sizing_value}{' '}
+                        {detail.sizing_basis === 'margin' ? 'margem' : 'notional'}
+                        {detail.sizing_mode === 'pct_equity' ? '%' : ' USDT'}
+                      </strong>
                     </div>
                   </div>
 

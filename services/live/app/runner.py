@@ -66,10 +66,11 @@ async def evaluate_desired(
     return desired
 
 
-def resolve_notional(bot: bot_store.BotConfig) -> float:
+def resolve_sizing_base(bot: bot_store.BotConfig) -> float:
+    """Margin or notional input before leverage multiply (when basis=margin)."""
     if bot.sizing_mode == "fixed_usdt":
-        return max(5.0, float(bot.sizing_value))
-    # pct of available USDT equity
+        return max(1.0, float(bot.sizing_value))
+    # pct of available USDT equity (interpreted as margin or notional per basis)
     bal = 10_000.0
     if client.configured and bot.mode == "live":
         try:
@@ -77,7 +78,17 @@ def resolve_notional(bot: bot_store.BotConfig) -> float:
         except Exception as exc:  # noqa: BLE001
             log.warning("balance fetch failed: %s", exc)
     pct = max(0.1, min(100.0, float(bot.sizing_value)))
-    return max(5.0, bal * pct / 100.0)
+    return max(1.0, bal * pct / 100.0)
+
+
+def resolve_notional(bot: bot_store.BotConfig) -> float:
+    base = resolve_sizing_base(bot)
+    notional = bot_store.notional_from_sizing(
+        sizing_value=base,
+        sizing_basis=bot.sizing_basis,
+        leverage=bot.leverage,
+    )
+    return max(5.0, notional)
 
 
 async def tick_bot(bot: bot_store.BotConfig) -> None:
@@ -101,6 +112,24 @@ async def tick_bot(bot: bot_store.BotConfig) -> None:
         )
         dry_run = bot.mode != "live" or not settings.allow_live
         notional = resolve_notional(bot)
+        # Apply futures leverage / margin type before any live entry (never in dry-run).
+        if (
+            not dry_run
+            and desired != "flat"
+            and desired != bot.tracked_side
+            and client.configured
+        ):
+            try:
+                await asyncio.to_thread(
+                    client.apply_account_prefs,
+                    bot.symbol,
+                    leverage=bot.leverage,
+                    margin_type=bot.margin_type,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"failed to set leverage/marginType: {exc}"
+                ) from exc
         # Run blocking executor in a thread.
         open_qty = None
         if bot.position and bot.position.get("qty") is not None:
