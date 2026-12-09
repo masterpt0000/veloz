@@ -303,6 +303,7 @@ def apply_fill(
     dry_run: bool,
     status: str = "filled",
     mark_price: float | None = None,
+    error: str | None = None,
 ) -> None:
     """Record an order fill and update open position / closed trades / equity."""
     with _lock:
@@ -324,6 +325,8 @@ def apply_fill(
             "reason": reason,
             "dry_run": dry_run,
         }
+        if error:
+            order["error"] = error
         _append_order(bot, order)
 
         if status != "filled":
