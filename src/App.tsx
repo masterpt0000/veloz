@@ -211,10 +211,11 @@ function shouldShowApiBanner(
 }
 
 function useStrategyLibrary(onExternalSync?: () => void) {
-  const [library, setLibrary] = useState<StrategyLibrary>(() => loadLibrary())
+  const [library, setLibraryState] = useState<StrategyLibrary>(() => loadLibrary())
   const externalSyncRef = useRef(onExternalSync)
   externalSyncRef.current = onExternalSync
 
+  /** Debounced persist for typing / param tweaks. */
   useEffect(() => {
     saveLibrary(library)
   }, [library])
@@ -237,7 +238,7 @@ function useStrategyLibrary(onExternalSync?: () => void) {
     function onStorage(e: StorageEvent) {
       if (e.key !== 'veloz.strategies.v1' || !e.newValue) return
       try {
-        setLibrary(loadLibrary())
+        setLibraryState(loadLibrary())
         externalSyncRef.current?.()
       } catch {
         /* ignore */
@@ -247,8 +248,21 @@ function useStrategyLibrary(onExternalSync?: () => void) {
     return () => window.removeEventListener('storage', onStorage)
   }, [])
 
+  const setLibrary: typeof setLibraryState = (update) => {
+    setLibraryState(update)
+  }
+
+  /**
+   * Structural mutations (delete / clear / create / …) must hit localStorage
+   * immediately — a 400ms debounce + reload was resurrecting deleted strategies.
+   */
+  function commitLibrary(next: StrategyLibrary) {
+    setLibraryState(next)
+    saveLibrary(next, { immediate: true })
+  }
+
   const active = getActive(library)
-  return { library, setLibrary, active }
+  return { library, setLibrary, commitLibrary, active }
 }
 
 export default function App() {
@@ -284,10 +298,12 @@ export default function App() {
     setRunning(false)
   }
 
-  const { library, setLibrary, active } = useStrategyLibrary(() => {
-    invalidateInFlightRun()
-    clearChartRun()
-  })
+  const { library, setLibrary, commitLibrary, active } = useStrategyLibrary(
+    () => {
+      invalidateInFlightRun()
+      clearChartRun()
+    },
+  )
   const [dataMs, setDataMs] = useState(0)
   const [dataPanelOpen, setDataPanelOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -445,7 +461,7 @@ export default function App() {
       `Cópia de ${current.name}`,
     )
     if (name == null) return
-    setLibrary((lib) => duplicateStrategy(lib, current.id, name))
+    commitLibrary(duplicateStrategy(library, current.id, name))
     setResult(null)
     setError(null)
     setIndicatorVisibility({})
@@ -464,7 +480,7 @@ export default function App() {
 
   function handleSelect(id: string) {
     invalidateInFlightRun()
-    setLibrary((lib) => selectStrategy(lib, id))
+    commitLibrary(selectStrategy(library, id))
     clearChartRun()
   }
 
@@ -474,7 +490,7 @@ export default function App() {
     const useSample = window.confirm(
       'Usar a amostra SMA + RSI (código avançado)?\n\nOK = amostra · Cancelar = builder (formato backtest)',
     )
-    setLibrary((lib) => createStrategy(lib, name, useSample))
+    commitLibrary(createStrategy(library, name, useSample))
     setResult(null)
     setError(null)
     setIndicatorVisibility({})
@@ -485,7 +501,7 @@ export default function App() {
     if (!current) return
     const name = window.prompt('Novo nome:', current.name)
     if (name == null || !name.trim()) return
-    setLibrary((lib) => renameStrategy(lib, current.id, name))
+    commitLibrary(renameStrategy(library, current.id, name))
   }
 
   function formatBotWarning(bots: LiveBot[]): string {
@@ -513,7 +529,7 @@ export default function App() {
         formatBotWarning(linked),
     )
     if (!ok) return
-    setLibrary((lib) => deleteStrategy(lib, current.id))
+    commitLibrary(deleteStrategy(library, current.id))
     clearChartRun()
     setStatusToast(
       library.strategies.length <= 1
@@ -531,7 +547,7 @@ export default function App() {
         formatBotWarning(linked),
     )
     if (!ok) return
-    setLibrary(clearStrategies())
+    commitLibrary(clearStrategies())
     clearChartRun()
     setStatusToast('Biblioteca vazia — cria uma com Nova')
   }
@@ -555,7 +571,7 @@ export default function App() {
   function handleImportJson(text: string) {
     try {
       const imported = parseStrategyJson(text)
-      setLibrary((lib) => addStrategy(lib, imported))
+      commitLibrary(addStrategy(library, imported))
       setResult(null)
       setError(null)
       setIndicatorVisibility({})
