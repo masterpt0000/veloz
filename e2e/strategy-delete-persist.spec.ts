@@ -1,59 +1,64 @@
 import { expect, test, type Page } from '@playwright/test'
 
 const STORAGE_KEY = 'veloz.strategies.v1'
+const SEEDED_FLAG_KEY = 'veloz.strategies.seeded.v1'
 
-/** Legacy-shaped library (pre–empty-state / with seed names users already have). */
-function legacyLibraryPayload() {
+/** Legacy-shaped library (pre–empty-state) with many presets + duplicates. */
+function legacyFatLibrary() {
   const now = Date.now()
-  const strategies = [
-    {
-      id: 's_legacy_sma',
-      name: 'SMA Cross 20/50',
-      code: 'export function strategy(bars){return {signals:[],indicators:[]}}',
-      updatedAt: now,
-      mode: 'advanced',
-      simpleConfig: { indicators: [], long: null, short: null, exitLong: null, exitShort: null },
-      engine: 'builder',
-      tags: ['modelo'],
-      favorite: false,
-    },
-    {
-      id: 's_legacy_rsi',
-      name: 'RSI Mean Reversion',
-      code: 'export function strategy(bars){return {signals:[],indicators:[]}}',
-      updatedAt: now - 1000,
-      mode: 'advanced',
-      simpleConfig: { indicators: [], long: null, short: null, exitLong: null, exitShort: null },
-      engine: 'builder',
-      tags: ['modelo'],
-      favorite: false,
-    },
-    {
-      id: 's_legacy_rci',
-      name: 'RCI + DCA (Python)',
-      code: '// rci',
-      updatedAt: now - 2000,
-      mode: 'advanced',
-      simpleConfig: { indicators: [], long: null, short: null, exitLong: null, exitShort: null },
-      engine: 'rci_dca',
-      tags: ['rci'],
-      favorite: false,
-    },
+  const names = [
+    'SMA Cross 20/50',
+    'RSI Mean Reversion',
+    'Breakout Bollinger',
+    'EMA Cross (builder)',
+    'RCI Reversal 10/30',
+    'SuperTrend + Stoch',
+    'SMA + RSI (amostra)',
+    'RCI + DCA (Python)',
+    'teste live',
+    'extreme rsi',
+    'rsi teste',
+    'rci',
+    '2bb',
+    'Cópia de SMA Cross 20/50',
+    'Cópia de RCI + DCA (Python)',
   ]
+  const strategies = names.map((name, i) => ({
+    id: `s_legacy_${i}`,
+    name,
+    code: 'export function strategy(bars){return {signals:[],indicators:[]}}',
+    updatedAt: now - i * 1000,
+    mode: 'advanced',
+    simpleConfig: {
+      indicators: [],
+      long: null,
+      short: null,
+      exitLong: null,
+      exitShort: null,
+    },
+    engine: name.includes('RCI + DCA') ? 'rci_dca' : 'builder',
+    tags: i < 8 ? ['modelo'] : [],
+    favorite: false,
+  }))
   return { activeId: strategies[0].id, strategies }
 }
 
 async function seedLegacyLibrary(page: Page) {
-  const payload = legacyLibraryPayload()
-  // Seed only when the key is absent — never overwrite an intentional empty library
-  // on reload (addInitScript runs again before every navigation).
+  const payload = legacyFatLibrary()
   await page.addInitScript(
-    ({ key, value }) => {
+    ({ key, flagKey, value }) => {
+      // Only seed when absent — never overwrite an intentional empty library on reload.
       if (localStorage.getItem(key) == null) {
         localStorage.setItem(key, value)
+        localStorage.setItem(flagKey, '2')
       }
+      sessionStorage.removeItem('veloz.liveApiKey')
     },
-    { key: STORAGE_KEY, value: JSON.stringify(payload) },
+    {
+      key: STORAGE_KEY,
+      flagKey: SEEDED_FLAG_KEY,
+      value: JSON.stringify(payload),
+    },
   )
   return payload
 }
@@ -65,8 +70,36 @@ async function readLibrary(page: Page) {
   }, STORAGE_KEY)
 }
 
-test.describe('strategy delete persistence', () => {
-  test('Eliminar todas survives immediate reload (legacy localStorage)', async ({
+test.describe('strategy delete persistence (production preview)', () => {
+  test('Eliminar todas stays empty after 3s and reload (legacy localStorage)', async ({
+    page,
+  }) => {
+    page.on('dialog', (d) => d.accept())
+    const seeded = await seedLegacyLibrary(page)
+    await page.goto('/')
+
+    const select = page.getByLabel('Escolher estratégia')
+    await expect(select).toBeVisible()
+    await expect(select.locator('option')).toHaveCount(seeded.strategies.length)
+
+    await page.getByRole('button', { name: 'Eliminar todas' }).click()
+    await expect(select).toBeDisabled()
+    await expect(select).toContainText('Nenhuma estratégia')
+    expect((await readLibrary(page))?.strategies).toEqual([])
+
+    // Must stay empty through debounce windows and any delayed rehydrate.
+    await page.waitForTimeout(3000)
+    expect((await readLibrary(page))?.strategies).toEqual([])
+    await expect(select).toContainText('Nenhuma estratégia')
+
+    await page.reload()
+    const selectAfter = page.getByLabel('Escolher estratégia')
+    await expect(selectAfter).toBeDisabled()
+    await expect(selectAfter).toContainText('Nenhuma estratégia')
+    expect((await readLibrary(page))?.strategies).toEqual([])
+  })
+
+  test('single Eliminar keeps that id gone after 3s + reload', async ({
     page,
   }) => {
     page.on('dialog', (d) => d.accept())
@@ -74,73 +107,24 @@ test.describe('strategy delete persistence', () => {
     await page.goto('/')
 
     const select = page.getByLabel('Escolher estratégia')
-    await expect(select).toBeVisible()
-    await expect(select.locator('option')).toHaveCount(3)
+    const deletedId = await select.inputValue()
+    const before = await select.locator('option').count()
 
-    // Delete all — UI goes empty; must hit localStorage immediately (not after 400ms)
-    await page.getByRole('button', { name: 'Eliminar todas' }).click()
-    await expect(select).toBeDisabled()
-    await expect(select).toContainText('Nenhuma estratégia')
-
-    await page.waitForTimeout(50)
-    const mid = await readLibrary(page)
-    expect(mid?.strategies, 'localStorage must be empty before debounce window').toEqual(
-      [],
-    )
-
-    await page.reload()
-    const selectAfter = page.getByLabel('Escolher estratégia')
-    await expect(selectAfter).toBeDisabled()
-    await expect(selectAfter).toContainText('Nenhuma estratégia')
-    const after = await readLibrary(page)
-    expect(after?.strategies ?? 'missing').toEqual([])
-  })
-
-  test('single Eliminar of last strategy stays empty after reload', async ({
-    page,
-  }) => {
-    page.on('dialog', (d) => d.accept())
-    const one = {
-      activeId: 's_only',
-      strategies: [
-        {
-          id: 's_only',
-          name: 'única',
-          code: 'export function strategy(bars){return {signals:[],indicators:[]}}',
-          updatedAt: Date.now(),
-          mode: 'advanced',
-          simpleConfig: {
-            indicators: [],
-            long: null,
-            short: null,
-            exitLong: null,
-            exitShort: null,
-          },
-          tags: [],
-          favorite: false,
-        },
-      ],
-    }
-    await page.addInitScript(
-      ({ key, value }) => {
-        if (localStorage.getItem(key) == null) {
-          localStorage.setItem(key, value)
-        }
-      },
-      { key: STORAGE_KEY, value: JSON.stringify(one) },
-    )
-    await page.goto('/')
-    const select = page.getByLabel('Escolher estratégia')
     await page.getByRole('button', { name: 'Eliminar', exact: true }).click()
-    await expect(select).toBeDisabled()
-    await expect(select).toContainText('Nenhuma estratégia')
-    await page.waitForTimeout(50)
-    expect((await readLibrary(page))?.strategies).toEqual([])
+    await expect(select.locator('option')).toHaveCount(before - 1)
+
+    await page.waitForTimeout(3000)
+    let lib = await readLibrary(page)
+    expect(lib?.strategies?.some((s: { id: string }) => s.id === deletedId)).toBe(
+      false,
+    )
+    expect(lib?.strategies?.length).toBe(before - 1)
+
     await page.reload()
-    const selectAfter = page.getByLabel('Escolher estratégia')
-    await expect(selectAfter).toBeDisabled()
-    await expect(selectAfter).toContainText('Nenhuma estratégia')
-    const after = await readLibrary(page)
-    expect(after?.strategies).toEqual([])
+    lib = await readLibrary(page)
+    expect(lib?.strategies?.some((s: { id: string }) => s.id === deletedId)).toBe(
+      false,
+    )
+    expect(lib?.strategies?.length).toBe(before - 1)
   })
 })
