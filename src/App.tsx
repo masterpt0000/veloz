@@ -1332,7 +1332,7 @@ export default function App() {
 
       {appPage === 'optimize' && (
         <main className="workspace workspace-page optimize-page">
-          <div className="page-panel page-panel-stack">
+          <div className="page-panel optimize-page-grid">
             {hasStrategies && isBuilder ? (
               <OptimizePanel
                 forceOpen
