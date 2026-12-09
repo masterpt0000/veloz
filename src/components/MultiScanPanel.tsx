@@ -26,6 +26,8 @@ interface MultiScanPanelProps {
   initialCapital: number
   resolveRun: () => MultiScanRunConfig
   onOpenCell?: (symbolId: string, timeframe: Timeframe) => void
+  /** When true, body is always visible (no collapse toggle). */
+  forceOpen?: boolean
 }
 
 export function MultiScanPanel({
@@ -34,8 +36,9 @@ export function MultiScanPanel({
   initialCapital,
   resolveRun,
   onOpenCell,
+  forceOpen = false,
 }: MultiScanPanelProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(forceOpen)
   const [selectedSymbols, setSelectedSymbols] = useState<string[]>(() =>
     symbols.slice(0, 3).map((s) => s.id),
   )
@@ -130,18 +133,25 @@ export function MultiScanPanel({
     abortRef.current?.abort()
   }
 
-  return (
-    <section className={`optimize-panel${open ? ' open' : ''}`}>
-      <button
-        type="button"
-        className="btn ghost optimize-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? 'Ocultar scan multi' : 'Scan multi (ativos × TF)'}
-      </button>
+  const expanded = forceOpen || open
 
-      {open && (
+  return (
+    <section className={`optimize-panel${expanded ? ' open' : ''}`}>
+      {!forceOpen && (
+        <button
+          type="button"
+          className="btn ghost optimize-toggle"
+          aria-expanded={expanded}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {expanded ? 'Ocultar scan multi' : 'Scan multi (ativos × TF)'}
+        </button>
+      )}
+      {forceOpen && (
+        <h3 className="page-panel-title">Scan multi (ativos × TF)</h3>
+      )}
+
+      {expanded && (
         <div className="optimize-body">
           <p className="muted builder-hint">
             Corre a mesma estratégia em vários ativos e timeframes. Ranking

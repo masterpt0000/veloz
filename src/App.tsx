@@ -145,6 +145,40 @@ function readPane(): 'chart' | 'builder' {
   }
 }
 
+export type AppPage =
+  | 'chart'
+  | 'strategies'
+  | 'optimize'
+  | 'live'
+  | 'dados'
+
+const APP_PAGES: { id: AppPage; label: string }[] = [
+  { id: 'chart', label: 'Gráfico & Backtest' },
+  { id: 'strategies', label: 'Estratégias' },
+  { id: 'optimize', label: 'Otimização & Scan' },
+  { id: 'live', label: 'Live trade' },
+  { id: 'dados', label: 'Dados BD' },
+]
+
+function readAppPage(): AppPage {
+  try {
+    const q = new URLSearchParams(window.location.search)
+    const page = q.get('page')
+    if (
+      page === 'strategies' ||
+      page === 'optimize' ||
+      page === 'live' ||
+      page === 'dados' ||
+      page === 'chart'
+    ) {
+      return page
+    }
+  } catch {
+    /* ignore */
+  }
+  return 'chart'
+}
+
 function statusPillClass(
   alert: CandlesApiAlert | null,
   candlesLive: boolean,
@@ -314,8 +348,20 @@ export default function App() {
     },
   )
   const [dataMs, setDataMs] = useState(0)
-  const [dataPanelOpen, setDataPanelOpen] = useState(false)
+  const [appPage, setAppPage] = useState<AppPage>(() => readAppPage())
   const [historyOpen, setHistoryOpen] = useState(false)
+
+  function goToPage(page: AppPage) {
+    setAppPage(page)
+    try {
+      const url = new URL(window.location.href)
+      if (page === 'chart') url.searchParams.delete('page')
+      else url.searchParams.set('page', page)
+      window.history.replaceState({}, '', url.toString())
+    } catch {
+      /* ignore */
+    }
+  }
   const [compareRuns, setCompareRuns] = useState<SavedRun[] | null>(null)
   const [runHistory, setRunHistory] = useState<RunHistoryStore>(() =>
     loadRunHistory(),
@@ -1011,16 +1057,22 @@ export default function App() {
             onChange={handleLayoutPreset}
           />
 
-          <button
-            type="button"
-            className="btn ghost"
-            onClick={() => setDataPanelOpen((v) => !v)}
-          >
-            {dataPanelOpen ? 'Ocultar dados' : 'Dados BD'}
-          </button>
-
           {themeControls}
         </div>
+
+        <nav className="app-page-nav" aria-label="Secções">
+          {APP_PAGES.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`btn ghost app-page-tab${appPage === p.id ? ' active' : ''}`}
+              aria-current={appPage === p.id ? 'page' : undefined}
+              onClick={() => goToPage(p.id)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </nav>
 
         <div className="topbar-meta">
           <span
@@ -1050,19 +1102,12 @@ export default function App() {
           <button
             type="button"
             className="btn ghost"
-            onClick={() => setDataPanelOpen(true)}
+            onClick={() => goToPage('dados')}
           >
             Abrir Dados BD
           </button>
         </div>
       )}
-
-      <CandleDownloadPanel
-        open={dataPanelOpen}
-        onClose={() => setDataPanelOpen(false)}
-        onCoverageChange={applyCoverageToChart}
-        onApiAlert={setApiAlert}
-      />
 
       <RunHistoryPanel
         open={historyOpen}
@@ -1095,34 +1140,152 @@ export default function App() {
         onClose={() => setShortcutsOpen(false)}
       />
 
-      <main
-        className="workspace workspace-chart"
-        style={{ gridTemplateColumns: layoutPresetCss(layoutPreset) }}
-      >
-        <section className="chart-section">
-          <div className="section-label">
-            <span>
-              {symbol.label} · {timeframe}
-            </span>
-            <div className="section-label-actions">
-              <button
-                type="button"
-                className="btn ghost"
-                aria-pressed={regimePanelOpen}
-                onClick={() => setRegimePanelOpen((v) => !v)}
-              >
-                Identificar regime
-              </button>
+      {appPage === 'chart' && (
+        <main
+          className="workspace workspace-chart"
+          style={{ gridTemplateColumns: layoutPresetCss(layoutPreset) }}
+        >
+          <section className="chart-section">
+            <div className="section-label">
+              <span>
+                {symbol.label} · {timeframe}
+              </span>
+              <div className="section-label-actions">
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-pressed={regimePanelOpen}
+                  onClick={() => setRegimePanelOpen((v) => !v)}
+                >
+                  Identificar regime
+                </button>
+                <StrategyToolbar
+                  strategies={library.strategies}
+                  activeId={library.activeId}
+                  running={running}
+                  onSelect={handleSelect}
+                  onCreate={handleCreate}
+                  onRename={handleRename}
+                  onDelete={() => void handleDelete()}
+                  onDeleteAll={() => void handleDeleteAll()}
+                  onRun={handleRun}
+                  onOpenBuilder={openBuilderTab}
+                  onToggleHistory={() => setHistoryOpen((v) => !v)}
+                  historyCount={runHistory.runs.length}
+                  {...shareHandlers}
+                  {...libraryHandlers}
+                />
+              </div>
+            </div>
+            {!hasStrategies && (
+              <p className="strategy-empty-hint muted">
+                Sem estratégias. Usa <strong>Nova</strong> para criar uma.
+              </p>
+            )}
+            {hasStrategies && (isBuilder || isBuiltinRci) && (
+              <div className="chart-params-bar">
+                <button
+                  type="button"
+                  className="btn ghost"
+                  aria-expanded={chartParamsOpen}
+                  onClick={() => setChartParamsOpen((v) => !v)}
+                >
+                  {chartParamsOpen ? 'Ocultar parâmetros' : 'Parâmetros'}
+                </button>
+                {chartParamsOpen && active && (
+                  <div className="chart-params-panel">
+                    {isBuiltinRci ? (
+                      <RciDcaPanel
+                        params={active.rciDcaParams}
+                        onChange={handleRciParamsChange}
+                      />
+                    ) : (
+                      <StrategyParamsEditor
+                        compact
+                        spec={builderSpec}
+                        chartTimeframe={timeframe}
+                        onChange={handleBuilderSpecChange}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            <RegimeIdentifyPanel
+              open={regimePanelOpen}
+              onClose={() => setRegimePanelOpen(false)}
+              bars={bars}
+              chartTimeframe={timeframe}
+              crosshairIndex={crosshairBarIndex}
+              shade={regimeShade}
+              onShadeChange={setRegimeShade}
+              onSnapshot={setRegimeSnap}
+              forceCompute={regimeShade.enabled}
+            />
+            <IndicatorLegend
+              indicators={deferredIndicators}
+              visibility={indicatorVisibility}
+              onToggle={toggleIndicator}
+              crosshair={crosshair}
+            />
+            {regimeHoverLabel && (
+              <p className="regime-crosshair-legend muted">
+                Regime @ crosshair: <code>{regimeHoverLabel}</code>
+              </p>
+            )}
+            <ChartPane
+              bars={deferredBars}
+              signals={deferredSignals}
+              indicators={deferredIndicators}
+              showVolume={showVolume}
+              visibility={indicatorVisibility}
+              mainStretch={layoutPreset.mainStretch}
+              separateStretch={layoutPreset.separateStretch}
+              theme={theme}
+              onCrosshair={onCrosshair}
+              regimeShades={regimeShades}
+            />
+          </section>
+
+          <div className="results-column">
+            {hasStrategies && isBuilder && (
+              <ConditionDebugPanel
+                report={conditionDebug}
+                error={conditionDebugError}
+              />
+            )}
+            <ResultsPanel
+              result={result}
+              error={error}
+              running={running}
+              initialCapital={INITIAL_CAPITAL}
+              theme={theme}
+              exportMeta={{
+                strategyName: active?.name ?? '—',
+                symbolLabel: symbol.label,
+                timeframe,
+              }}
+            />
+          </div>
+        </main>
+      )}
+
+      {appPage === 'strategies' && (
+        <main className="workspace workspace-page strategies-page">
+          <div className="page-panel">
+            <div className="section-label">
+              <span>Estratégias</span>
               <StrategyToolbar
                 strategies={library.strategies}
                 activeId={library.activeId}
-                running={running}
+                running={false}
+                showRun={false}
                 onSelect={handleSelect}
                 onCreate={handleCreate}
                 onRename={handleRename}
                 onDelete={() => void handleDelete()}
                 onDeleteAll={() => void handleDeleteAll()}
-                onRun={handleRun}
+                onRun={() => undefined}
                 onOpenBuilder={openBuilderTab}
                 onToggleHistory={() => setHistoryOpen((v) => !v)}
                 historyCount={runHistory.runs.length}
@@ -1130,156 +1293,141 @@ export default function App() {
                 {...libraryHandlers}
               />
             </div>
-          </div>
-          {!hasStrategies && (
-            <p className="strategy-empty-hint muted">
-              Sem estratégias. Usa <strong>Nova</strong> para criar uma.
-            </p>
-          )}
-          {hasStrategies && (isBuilder || isBuiltinRci) && (
-            <div className="chart-params-bar">
-              <button
-                type="button"
-                className="btn ghost"
-                aria-expanded={chartParamsOpen}
-                onClick={() => setChartParamsOpen((v) => !v)}
-              >
-                {chartParamsOpen ? 'Ocultar parâmetros' : 'Parâmetros'}
-              </button>
-              {chartParamsOpen && active && (
-                <div className="chart-params-panel">
-                  {isBuiltinRci ? (
-                    <RciDcaPanel
-                      params={active.rciDcaParams}
-                      onChange={handleRciParamsChange}
-                    />
-                  ) : (
-                    <StrategyParamsEditor
-                      compact
-                      spec={builderSpec}
-                      chartTimeframe={timeframe}
-                      onChange={handleBuilderSpecChange}
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          <RegimeIdentifyPanel
-            open={regimePanelOpen}
-            onClose={() => setRegimePanelOpen(false)}
-            bars={bars}
-            chartTimeframe={timeframe}
-            crosshairIndex={crosshairBarIndex}
-            shade={regimeShade}
-            onShadeChange={setRegimeShade}
-            onSnapshot={setRegimeSnap}
-            forceCompute={regimeShade.enabled}
-          />
-          <IndicatorLegend
-            indicators={deferredIndicators}
-            visibility={indicatorVisibility}
-            onToggle={toggleIndicator}
-            crosshair={crosshair}
-          />
-          {regimeHoverLabel && (
-            <p className="regime-crosshair-legend muted">
-              Regime @ crosshair: <code>{regimeHoverLabel}</code>
-            </p>
-          )}
-          <ChartPane
-            bars={deferredBars}
-            signals={deferredSignals}
-            indicators={deferredIndicators}
-            showVolume={showVolume}
-            visibility={indicatorVisibility}
-            mainStretch={layoutPreset.mainStretch}
-            separateStretch={layoutPreset.separateStretch}
-            theme={theme}
-            onCrosshair={onCrosshair}
-            regimeShades={regimeShades}
-          />
-        </section>
-
-        <div className="results-column">
-          {hasStrategies && isBuilder && (
-            <>
-              <ConditionDebugPanel
-                report={conditionDebug}
-                error={conditionDebugError}
+            {!hasStrategies || !active ? (
+              <p className="strategy-empty-hint muted">
+                Sem estratégias. Usa <strong>Nova</strong> para criar uma, ou
+                importa JSON em Partilhar.
+              </p>
+            ) : isBuiltinRci ? (
+              <RciDcaPanel
+                params={active.rciDcaParams}
+                onChange={handleRciParamsChange}
               />
+            ) : isBuilder ? (
+              <StrategyBuilderForm
+                key={library.activeId}
+                spec={builderSpec}
+                chartTimeframe={timeframe}
+                onChange={handleBuilderSpecChange}
+              />
+            ) : mode === 'simple' && simpleConfig ? (
+              <SimpleStrategyForm
+                key={`${library.activeId}-simple`}
+                config={simpleConfig}
+                onChange={handleSimpleConfigChange}
+              />
+            ) : (
+              <>
+                <StrategyModeTabs mode={mode} onChange={handleModeChange} />
+                <StrategyEditor
+                  key={`${library.activeId}-advanced`}
+                  code={code}
+                  onChange={handleCodeChange}
+                />
+              </>
+            )}
+          </div>
+        </main>
+      )}
+
+      {appPage === 'optimize' && (
+        <main className="workspace workspace-page optimize-page">
+          <div className="page-panel page-panel-stack">
+            {hasStrategies && isBuilder ? (
               <OptimizePanel
+                forceOpen
                 spec={builderSpec}
                 bars={bars}
                 initialCapital={INITIAL_CAPITAL}
                 chartTimeframe={timeframe}
                 onApplySpec={handleBuilderSpecChange}
               />
-            </>
-          )}
-          {hasStrategies && active && (
-            <MultiScanPanel
-              symbols={chartSymbols}
-              barCount={barCount}
-              initialCapital={INITIAL_CAPITAL}
-              resolveRun={() => {
-                const runCode = resolveRunCode(active)
-                const builtinParams =
-                  active.engine === 'rci_dca'
-                    ? active.rciDcaParams
-                    : active.engine === 'builder'
-                      ? (active.builderSpec ?? builderSpec)
-                      : undefined
-                return {
-                  code: runCode,
-                  builtin: active.engine,
-                  builtinParams: builtinParams as
-                    | Record<string, unknown>
-                    | undefined,
-                }
-              }}
-              onOpenCell={(nextSymbolId, nextTf) => {
-                setSymbolId(nextSymbolId)
-                setTimeframe(nextTf)
-                setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
-              }}
-            />
-          )}
-          {hasStrategies && active && (
-            <LiveTradePanel
-              symbolId={symbol.id}
-              timeframe={timeframe}
-              resolveRun={() => {
-                const builtinParams =
-                  active.engine === 'rci_dca'
-                    ? active.rciDcaParams
-                    : active.engine === 'builder'
-                      ? (active.builderSpec ?? builderSpec)
-                      : undefined
-                return {
-                  engine: active.engine,
-                  builtinParams: builtinParams as
-                    | Record<string, unknown>
-                    | undefined,
-                  strategyName: active.name,
-                }
-              }}
-            />
-          )}
-          <ResultsPanel
-            result={result}
-            error={error}
-            running={running}
-            initialCapital={INITIAL_CAPITAL}
-            theme={theme}
-            exportMeta={{
-              strategyName: active?.name ?? '—',
-              symbolLabel: symbol.label,
-              timeframe,
-            }}
+            ) : (
+              <p className="muted">
+                Otimização de parâmetros requer uma estratégia builder activa.
+              </p>
+            )}
+            {hasStrategies && active ? (
+              <MultiScanPanel
+                forceOpen
+                symbols={chartSymbols}
+                barCount={barCount}
+                initialCapital={INITIAL_CAPITAL}
+                resolveRun={() => {
+                  const runCode = resolveRunCode(active)
+                  const builtinParams =
+                    active.engine === 'rci_dca'
+                      ? active.rciDcaParams
+                      : active.engine === 'builder'
+                        ? (active.builderSpec ?? builderSpec)
+                        : undefined
+                  return {
+                    code: runCode,
+                    builtin: active.engine,
+                    builtinParams: builtinParams as
+                      | Record<string, unknown>
+                      | undefined,
+                  }
+                }}
+                onOpenCell={(nextSymbolId, nextTf) => {
+                  setSymbolId(nextSymbolId)
+                  setTimeframe(nextTf)
+                  goToPage('chart')
+                  setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
+                }}
+              />
+            ) : (
+              <p className="muted">Scan multi requer uma estratégia activa.</p>
+            )}
+          </div>
+        </main>
+      )}
+
+      {appPage === 'live' && (
+        <main className="workspace workspace-page live-page">
+          <div className="page-panel">
+            {hasStrategies && active ? (
+              <LiveTradePanel
+                layout="page"
+                symbolId={symbol.id}
+                timeframe={timeframe}
+                resolveRun={() => {
+                  const builtinParams =
+                    active.engine === 'rci_dca'
+                      ? active.rciDcaParams
+                      : active.engine === 'builder'
+                        ? (active.builderSpec ?? builderSpec)
+                        : undefined
+                  return {
+                    engine: active.engine,
+                    builtinParams: builtinParams as
+                      | Record<string, unknown>
+                      | undefined,
+                    strategyName: active.name,
+                  }
+                }}
+              />
+            ) : (
+              <p className="muted">
+                Selecciona ou cria uma estratégia (builder ou RCI+DCA) para
+                arrancar bots live.
+              </p>
+            )}
+          </div>
+        </main>
+      )}
+
+      {appPage === 'dados' && (
+        <main className="workspace workspace-page dados-page">
+          <CandleDownloadPanel
+            open
+            variant="page"
+            onClose={() => goToPage('chart')}
+            onCoverageChange={applyCoverageToChart}
+            onApiAlert={setApiAlert}
           />
-        </div>
-      </main>
+        </main>
+      )}
     </div>
   )
 }

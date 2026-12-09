@@ -34,6 +34,8 @@ interface OptimizePanelProps {
   initialCapital: number
   chartTimeframe?: Timeframe
   onApplySpec: (next: VelozBuilderSpec) => void
+  /** When true, body is always visible (no collapse toggle). */
+  forceOpen?: boolean
 }
 
 const RISK_FIELDS: { field: RiskParamField; label: string }[] = [
@@ -58,8 +60,9 @@ export function OptimizePanel({
   initialCapital,
   chartTimeframe,
   onApplySpec,
+  forceOpen = false,
 }: OptimizePanelProps) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(forceOpen)
   const [axes, setAxes] = useState<OptimizeAxis[]>(() =>
     suggestAxesFromSpec(spec).slice(0, 2),
   )
@@ -170,18 +173,23 @@ export function OptimizePanel({
     onApplySpec(applyAxisValues(spec, axes, row.values))
   }
 
-  return (
-    <section className={`optimize-panel${open ? ' open' : ''}`}>
-      <button
-        type="button"
-        className="btn ghost optimize-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? 'Ocultar otimização' : 'Otimizar parâmetros'}
-      </button>
+  const expanded = forceOpen || open
 
-      {open && (
+  return (
+    <section className={`optimize-panel${expanded ? ' open' : ''}`}>
+      {!forceOpen && (
+        <button
+          type="button"
+          className="btn ghost optimize-toggle"
+          aria-expanded={expanded}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {expanded ? 'Ocultar otimização' : 'Otimizar parâmetros'}
+        </button>
+      )}
+      {forceOpen && <h3 className="page-panel-title">Otimizar parâmetros</h3>}
+
+      {expanded && (
         <div className="optimize-body">
           <p className="muted builder-hint">{OVERFIT_WARNING}</p>
 

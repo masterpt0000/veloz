@@ -131,11 +131,16 @@ test.describe('smoke: Dados BD → chart → Executar', () => {
       timeout: 15_000,
     })
 
-    // Dados BD panel — sync status from mock
-    await page.getByRole('button', { name: 'Dados BD' }).click()
+    // Dados BD page — sync status from mock
+    await page.getByRole('navigation', { name: 'Secções' }).getByRole('button', { name: 'Dados BD' }).click()
     await expect(page.getByRole('heading', { name: /Dados Binance/i })).toBeVisible()
     await expect(page.getByText(/Último sucesso/i)).toBeVisible({ timeout: 10_000 })
-    await page.getByRole('button', { name: 'Fechar' }).first().click()
+
+    // Back to chart for ATIVO + Executar
+    await page
+      .getByRole('navigation', { name: 'Secções' })
+      .getByRole('button', { name: 'Gráfico & Backtest' })
+      .click()
 
     // Chart ATIVO includes BTC from BD coverage (label may be BTC/USDT)
     await expect(page.locator('.controls select').first()).toContainText(/BTC/, {

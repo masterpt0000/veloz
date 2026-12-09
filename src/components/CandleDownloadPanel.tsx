@@ -82,6 +82,8 @@ interface Props {
   onCoverageChange?: (rows: SymbolCoverage[]) => void
   /** Bubble API reachability up to the chart topbar. */
   onApiAlert?: (alert: CandlesApiAlert) => void
+  /** Full page (no height clamp); drawer keeps the compact max-height. */
+  variant?: 'drawer' | 'page'
 }
 
 export function CandleDownloadPanel({
@@ -89,6 +91,7 @@ export function CandleDownloadPanel({
   onClose,
   onCoverageChange,
   onApiAlert,
+  variant = 'drawer',
 }: Props) {
   const configured = isCandlesApiConfigured()
   const [coverage, setCoverage] = useState<SymbolCoverage[]>([])
@@ -246,7 +249,10 @@ export function CandleDownloadPanel({
   const banner = alertText(apiAlert)
 
   return (
-    <section className="candle-download" aria-label="Download de candles">
+    <section
+      className={`candle-download${variant === 'page' ? ' candle-download-page' : ''}`}
+      aria-label="Download de candles"
+    >
       <div className="candle-download-head">
         <div>
           <h2>Dados Binance → BD</h2>
@@ -255,9 +261,11 @@ export function CandleDownloadPanel({
             gráfico continua a ler só janelas via GET /candles.
           </p>
         </div>
-        <button type="button" className="btn ghost" onClick={onClose}>
-          Fechar
-        </button>
+        {variant === 'drawer' ? (
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Fechar
+          </button>
+        ) : null}
       </div>
 
       {banner ? (
