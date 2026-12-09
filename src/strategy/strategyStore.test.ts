@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   __resetStrategyStorePersistenceForTests,
+  STRATEGY_SEEDED_FLAG_KEY,
+  STRATEGY_SEEDED_FLAG_VERSION,
   clearStrategies,
   createSeedLibrary,
   createStrategy,
@@ -130,14 +132,24 @@ describe('strategy delete / empty library', () => {
     )
   })
 
-  it('seeds only when storage key is missing', () => {
+  it('seeds only on first visit (missing key and no seeded flag)', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    expect(localStorage.getItem(STRATEGY_SEEDED_FLAG_KEY)).toBeNull()
     const first = loadLibrary()
     expect(first.strategies.length).toBeGreaterThan(0)
+    expect(localStorage.getItem(STRATEGY_SEEDED_FLAG_KEY)).toBe(
+      STRATEGY_SEEDED_FLAG_VERSION,
+    )
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({ activeId: '', strategies: [] }),
     )
+    expect(loadLibrary().strategies).toHaveLength(0)
+  })
+
+  it('does not re-seed when key is missing but seeded flag is set', () => {
+    localStorage.setItem(STRATEGY_SEEDED_FLAG_KEY, STRATEGY_SEEDED_FLAG_VERSION)
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(loadLibrary().strategies).toHaveLength(0)
   })
 })

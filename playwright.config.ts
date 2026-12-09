@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
+const PORT = 4173
+const BASE = `http://127.0.0.1:${PORT}`
+
 export default defineConfig({
   testDir: 'e2e',
   fullyParallel: false,
@@ -7,16 +10,17 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   workers: 1,
   reporter: process.env.CI ? 'github' : 'list',
-  timeout: 60_000,
+  timeout: 90_000,
   use: {
-    baseURL: 'http://127.0.0.1:5173',
+    baseURL: BASE,
     trace: 'on-first-retry',
     ...devices['Desktop Chrome'],
   },
   webServer: {
-    command: 'npm run dev -- --host 127.0.0.1 --port 5173',
-    url: 'http://127.0.0.1:5173',
+    // Production build — catches debounce/persist bugs that Vite HMR can hide.
+    command: `npm run build && npx vite preview --host 127.0.0.1 --port ${PORT}`,
+    url: BASE,
     reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
+    timeout: 180_000,
   },
 })

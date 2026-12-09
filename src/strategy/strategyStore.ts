@@ -21,6 +21,9 @@ import {
 import { ensureTemplateStrategies } from './strategyTemplates'
 
 const STORAGE_KEY = 'veloz.strategies.v1'
+/** Once set, missing/empty library must NOT re-seed presets (deletes are permanent). */
+const SEEDED_FLAG_KEY = 'veloz.strategies.seeded.v1'
+const SEEDED_FLAG_VERSION = '2'
 
 export type StrategySortMode = 'favorites' | 'recent' | 'name'
 
@@ -174,22 +177,75 @@ export function emptyLibrary(): StrategyLibrary {
   return { activeId: '', strategies: [] }
 }
 
+function readSeededFlag(): boolean {
+  try {
+    return localStorage.getItem(SEEDED_FLAG_KEY) === SEEDED_FLAG_VERSION
+  } catch {
+    return false
+  }
+}
+
+function writeSeededFlag(): void {
+  try {
+    localStorage.setItem(SEEDED_FLAG_KEY, SEEDED_FLAG_VERSION)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Mark first-visit seed as done (also set whenever we persist any library). */
+export function markStrategiesSeeded(): void {
+  writeSeededFlag()
+}
+
+function seedFirstVisitLibrary(): StrategyLibrary {
+  const seeded = createSeedLibrary()
+  writeSeededFlag()
+  // Persist immediately so a refresh before React mounts still sees the seed
+  // and never re-merges presets later.
+  try {
+    memoryRev = 1
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        activeId: seeded.activeId,
+        strategies: seeded.strategies,
+        rev: memoryRev,
+      }),
+    )
+  } catch {
+    /* ignore */
+  }
+  return { ...seeded, rev: memoryRev }
+}
+
 /** In-memory revision — bumped on every successful write / load. */
 let memoryRev = 0
 
 /**
  * Load the strategy library from localStorage.
- * First visit (no key) seeds samples once. An explicitly empty saved library
- * stays empty — deleted strategies (including seeds) must not reappear.
+ * First visit (no key AND no seeded flag) seeds samples once.
+ * After that, deletes are permanent — including an empty list.
+ * Presets are never merged back into an existing/empty library.
  */
 export function loadLibrary(): StrategyLibrary {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return createSeedLibrary()
+    const alreadySeeded = readSeededFlag()
+
+    if (!raw) {
+      // Key missing: seed only on true first visit; otherwise respect wipe/empty.
+      return alreadySeeded ? emptyLibrary() : seedFirstVisitLibrary()
+    }
+
     const parsed = JSON.parse(raw) as StrategyLibrary & { rev?: unknown }
     if (!parsed || !Array.isArray(parsed.strategies)) {
-      return createSeedLibrary()
+      return alreadySeeded ? emptyLibrary() : seedFirstVisitLibrary()
     }
+
+    // Any successful parse means the user has a library record — never re-seed.
+    if (!alreadySeeded) writeSeededFlag()
+
     memoryRev = typeof parsed.rev === 'number' && parsed.rev > 0 ? parsed.rev : 0
     const strategies = parsed.strategies
       .filter((s) => s && typeof s.id === 'string' && typeof s.name === 'string')
@@ -204,7 +260,7 @@ export function loadLibrary(): StrategyLibrary {
         : strategies[0].id
     return { activeId, strategies, rev: memoryRev }
   } catch {
-    return createSeedLibrary()
+    return readSeededFlag() ? emptyLibrary() : seedFirstVisitLibrary()
   }
 }
 
@@ -241,6 +297,7 @@ function writeLibrary(library: StrategyLibrary): boolean {
       rev: memoryRev,
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    writeSeededFlag()
     return true
   } catch {
     return false
@@ -300,6 +357,10 @@ export function __resetStrategyStorePersistenceForTests(): void {
   saveGeneration = 0
   memoryRev = 0
 }
+
+export const STRATEGY_STORAGE_KEY = STORAGE_KEY
+export const STRATEGY_SEEDED_FLAG_KEY = SEEDED_FLAG_KEY
+export const STRATEGY_SEEDED_FLAG_VERSION = SEEDED_FLAG_VERSION
 
 export function getActive(library: StrategyLibrary): SavedStrategy | undefined {
   if (!library.strategies.length) return undefined

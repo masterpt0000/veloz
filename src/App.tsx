@@ -212,13 +212,10 @@ function shouldShowApiBanner(
 
 function useStrategyLibrary(onExternalSync?: () => void) {
   const [library, setLibraryState] = useState<StrategyLibrary>(() => loadLibrary())
+  const libraryRef = useRef(library)
+  libraryRef.current = library
   const externalSyncRef = useRef(onExternalSync)
   externalSyncRef.current = onExternalSync
-
-  /** Debounced persist for typing / param tweaks. */
-  useEffect(() => {
-    saveLibrary(library)
-  }, [library])
 
   useEffect(() => {
     function flush() {
@@ -236,9 +233,11 @@ function useStrategyLibrary(onExternalSync?: () => void) {
   // Sync when the builder tab writes localStorage
   useEffect(() => {
     function onStorage(e: StorageEvent) {
-      if (e.key !== 'veloz.strategies.v1' || !e.newValue) return
+      if (e.key !== 'veloz.strategies.v1' || e.newValue == null) return
       try {
-        setLibraryState(loadLibrary())
+        const loaded = loadLibrary()
+        libraryRef.current = loaded
+        setLibraryState(loaded)
         externalSyncRef.current?.()
       } catch {
         /* ignore */
@@ -248,21 +247,31 @@ function useStrategyLibrary(onExternalSync?: () => void) {
     return () => window.removeEventListener('storage', onStorage)
   }, [])
 
-  const setLibrary: typeof setLibraryState = (update) => {
-    setLibraryState(update)
+  /**
+   * Content edits (code / params): update from latest ref + debounced persist.
+   * Avoids useEffect(save) races with concurrent tabs / async deletes.
+   */
+  function patchLibrary(updater: (lib: StrategyLibrary) => StrategyLibrary) {
+    const next = updater(libraryRef.current)
+    libraryRef.current = next
+    setLibraryState(next)
+    saveLibrary(next)
   }
 
   /**
-   * Structural mutations (delete / clear / create / …) must hit localStorage
-   * immediately — a 400ms debounce + reload was resurrecting deleted strategies.
+   * Structural mutations (delete / clear / create / …): apply against the
+   * *latest* libraryRef (not a stale render closure) and persist immediately.
    */
-  function commitLibrary(next: StrategyLibrary) {
+  function commitLibrary(updater: (lib: StrategyLibrary) => StrategyLibrary) {
+    const next = updater(libraryRef.current)
+    libraryRef.current = next
     setLibraryState(next)
     saveLibrary(next, { immediate: true })
+    return next
   }
 
   const active = getActive(library)
-  return { library, setLibrary, commitLibrary, active }
+  return { library, patchLibrary, commitLibrary, active }
 }
 
 export default function App() {
@@ -298,7 +307,7 @@ export default function App() {
     setRunning(false)
   }
 
-  const { library, setLibrary, commitLibrary, active } = useStrategyLibrary(
+  const { library, patchLibrary, commitLibrary, active } = useStrategyLibrary(
     () => {
       invalidateInFlightRun()
       clearChartRun()
@@ -434,53 +443,57 @@ export default function App() {
   })
 
   function handleCodeChange(nextCode: string) {
-    setLibrary((lib) => updateActiveCode(lib, nextCode))
+    patchLibrary((lib) => updateActiveCode(lib, nextCode))
   }
 
   function handleModeChange(nextMode: StrategyEditMode) {
-    setLibrary((lib) => updateActiveMode(lib, nextMode))
+    patchLibrary((lib) => updateActiveMode(lib, nextMode))
   }
 
   function handleSimpleConfigChange(next: SimpleStrategyConfig) {
-    setLibrary((lib) => updateActiveSimpleConfig(lib, next))
+    patchLibrary((lib) => updateActiveSimpleConfig(lib, next))
   }
 
   function handleBuilderSpecChange(next: VelozBuilderSpec) {
-    setLibrary((lib) => updateActiveBuilderSpec(lib, next))
+    patchLibrary((lib) => updateActiveBuilderSpec(lib, next))
   }
 
   function handleRciParamsChange(next: Partial<RciDcaParams>) {
-    setLibrary((lib) => updateActiveRciDcaParams(lib, next))
+    patchLibrary((lib) => updateActiveRciDcaParams(lib, next))
   }
 
   function handleDuplicate() {
     const current = getActive(library)
     if (!current) return
+    const sourceId = current.id
     const name = window.prompt(
       'Nome da cópia:',
       `Cópia de ${current.name}`,
     )
     if (name == null) return
-    commitLibrary(duplicateStrategy(library, current.id, name))
+    const next = commitLibrary((lib) => duplicateStrategy(lib, sourceId, name))
     setResult(null)
     setError(null)
     setIndicatorVisibility({})
-    setStatusToast(`Duplicada: ${name.trim() || `Cópia de ${current.name}`}`)
+    const created = getActive(next)
+    setStatusToast(
+      `Duplicada: ${created?.name ?? (name.trim() || `Cópia de ${current.name}`)}`,
+    )
   }
 
   function handleToggleFavorite(id: string) {
     const target = library.strategies.find((s) => s.id === id)
     if (!target) return
-    setLibrary((lib) => setStrategyFavorite(lib, id, !target.favorite))
+    patchLibrary((lib) => setStrategyFavorite(lib, id, !target.favorite))
   }
 
   function handleTagsChange(id: string, tags: string[]) {
-    setLibrary((lib) => setStrategyTags(lib, id, tags))
+    patchLibrary((lib) => setStrategyTags(lib, id, tags))
   }
 
   function handleSelect(id: string) {
     invalidateInFlightRun()
-    commitLibrary(selectStrategy(library, id))
+    commitLibrary((lib) => selectStrategy(lib, id))
     clearChartRun()
   }
 
@@ -490,7 +503,7 @@ export default function App() {
     const useSample = window.confirm(
       'Usar a amostra SMA + RSI (código avançado)?\n\nOK = amostra · Cancelar = builder (formato backtest)',
     )
-    commitLibrary(createStrategy(library, name, useSample))
+    commitLibrary((lib) => createStrategy(lib, name, useSample))
     setResult(null)
     setError(null)
     setIndicatorVisibility({})
@@ -499,9 +512,10 @@ export default function App() {
   function handleRename() {
     const current = getActive(library)
     if (!current) return
+    const id = current.id
     const name = window.prompt('Novo nome:', current.name)
     if (name == null || !name.trim()) return
-    commitLibrary(renameStrategy(library, current.id, name))
+    commitLibrary((lib) => renameStrategy(lib, id, name))
   }
 
   function formatBotWarning(bots: LiveBot[]): string {
@@ -520,34 +534,51 @@ export default function App() {
     )
   }
 
+  /** Bound the live-api lookup so deletes never stall on a slow/unreachable LAN. */
+  async function botsLinkedQuick(names: string[]): Promise<LiveBot[]> {
+    try {
+      return await Promise.race([
+        findBotsLinkedToStrategyNames(names),
+        new Promise<LiveBot[]>((resolve) => {
+          window.setTimeout(() => resolve([]), 300)
+        }),
+      ])
+    } catch {
+      return []
+    }
+  }
+
   async function handleDelete() {
     const current = getActive(library)
     if (!current) return
-    const linked = await findBotsLinkedToStrategyNames([current.name])
+    const id = current.id
+    const name = current.name
+    const linked = await botsLinkedQuick([name])
     const ok = window.confirm(
-      `Eliminar «${current.name}»? Esta ação não se desfaz.` +
-        formatBotWarning(linked),
+      `Eliminar «${name}»? Esta ação não se desfaz.` + formatBotWarning(linked),
     )
     if (!ok) return
-    commitLibrary(deleteStrategy(library, current.id))
+    // Functional commit against libraryRef — never replay a stale pre-await snapshot.
+    const next = commitLibrary((lib) => deleteStrategy(lib, id))
     clearChartRun()
     setStatusToast(
-      library.strategies.length <= 1
+      next.strategies.length === 0
         ? 'Biblioteca vazia — cria uma com Nova'
-        : `Eliminada: ${current.name}`,
+        : `Eliminada: ${name}`,
     )
   }
 
   async function handleDeleteAll() {
     if (library.strategies.length <= 1) return
+    const count = library.strategies.length
     const names = library.strategies.map((s) => s.name)
-    const linked = await findBotsLinkedToStrategyNames(names)
+    const linked = await botsLinkedQuick(names)
     const ok = window.confirm(
-      `Eliminar TODAS as ${library.strategies.length} estratégias? Esta ação não se desfaz.` +
+      `Eliminar TODAS as ${count} estratégias? Esta ação não se desfaz.` +
         formatBotWarning(linked),
     )
     if (!ok) return
-    commitLibrary(clearStrategies())
+    commitLibrary(() => clearStrategies())
     clearChartRun()
     setStatusToast('Biblioteca vazia — cria uma com Nova')
   }
@@ -571,7 +602,7 @@ export default function App() {
   function handleImportJson(text: string) {
     try {
       const imported = parseStrategyJson(text)
-      commitLibrary(addStrategy(library, imported))
+      commitLibrary((lib) => addStrategy(lib, imported))
       setResult(null)
       setError(null)
       setIndicatorVisibility({})
