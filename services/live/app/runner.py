@@ -131,16 +131,31 @@ async def tick_bot(bot: bot_store.BotConfig) -> None:
                 dry_run=fill.dry_run,
                 status=fill.status,
                 mark_price=result.mark_price or None,
+                error=fill.error,
             )
         if result.mark_price > 0:
             bot_store.mark_position(bot.id, result.mark_price)
+        order_error = result.error
+        if order_error is None:
+            for fill in result.fills:
+                if fill.status == "failed" and fill.error:
+                    order_error = fill.error
+                    break
         bot_store.set_eval(
             bot.id,
             desired=desired,  # type: ignore[arg-type]
             tracked_side=tracked,  # type: ignore[arg-type]
-            error=None,
+            error=order_error,
         )
-        if tracked != prev or desired != bot.desired or result.fills:
+        if order_error:
+            bot_store.append_event(
+                bot.id,
+                f"order error: {order_error}",
+                desired=desired,
+                tracked=tracked,
+                error=order_error,
+            )
+        elif tracked != prev or desired != bot.desired or result.fills:
             bot_store.append_event(
                 bot.id,
                 f"desired={desired} tracked={tracked} dry_run={dry_run} notional≈{notional:.2f}",

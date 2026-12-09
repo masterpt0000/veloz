@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import logging
 import time
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlencode
 
@@ -20,6 +21,28 @@ class BinanceFuturesError(RuntimeError):
     def __init__(self, message: str, code: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _to_decimal(value: Any, default: str = "0") -> Decimal:
+    try:
+        return Decimal(str(value if value is not None else default))
+    except (InvalidOperation, ValueError, TypeError):
+        return Decimal(default)
+
+
+def _decimals_from_step(step: Decimal) -> int:
+    exp = step.normalize().as_tuple().exponent
+    if isinstance(exp, int):
+        return max(0, -exp)
+    return 0
+
+
+def _format_decimal(value: Decimal, decimals: int) -> str:
+    if decimals <= 0:
+        return str(int(value))
+    quant = Decimal(1).scaleb(-decimals)
+    quantized = value.quantize(quant)
+    return f"{quantized:.{decimals}f}"
 
 
 class BinanceFuturesClient:
@@ -105,42 +128,86 @@ class BinanceFuturesClient:
 
     def exchange_info_symbol(self, symbol: str) -> dict[str, Any]:
         sym = symbol.upper()
-        if sym in self._filters:
-            return self._filters[sym]
+        cached = self._filters.get(sym)
+        if cached is not None and str(cached.get("symbol") or "").upper() == sym:
+            return cached
         info = self.public_get("/fapi/v1/exchangeInfo", {"symbol": sym})
         symbols = info.get("symbols") or []
-        if not symbols:
-            raise BinanceFuturesError(f"symbol not found: {sym}")
-        self._filters[sym] = symbols[0]
-        return symbols[0]
+        match = next(
+            (s for s in symbols if str(s.get("symbol") or "").upper() == sym),
+            None,
+        )
+        if match is None:
+            raise BinanceFuturesError(f"symbol not found in exchangeInfo: {sym}")
+        self._filters[sym] = match
+        return match
+
+    def _lot_filters(self, info: dict[str, Any]) -> tuple[Decimal, Decimal, Decimal]:
+        step = Decimal("0.001")
+        min_qty = Decimal("0")
+        min_notional = Decimal("0")
+        for f in info.get("filters") or []:
+            ftype = f.get("filterType")
+            if ftype == "LOT_SIZE":
+                step = _to_decimal(f.get("stepSize"), "0.001")
+                min_qty = _to_decimal(f.get("minQty"), "0")
+            elif ftype in ("MIN_NOTIONAL", "NOTIONAL"):
+                raw = f.get("notional", f.get("minNotional"))
+                min_notional = _to_decimal(raw, "0")
+        if step <= 0:
+            step = Decimal("0.001")
+        return step, min_qty, min_notional
+
+    def _price_tick(self, info: dict[str, Any]) -> Decimal:
+        tick = Decimal("0.01")
+        for f in info.get("filters") or []:
+            if f.get("filterType") == "PRICE_FILTER":
+                tick = _to_decimal(f.get("tickSize"), "0.01")
+                break
+        if tick <= 0:
+            tick = Decimal("0.01")
+        return tick
 
     def round_price(self, symbol: str, price: float) -> str:
         info = self.exchange_info_symbol(symbol)
-        tick = 0.01
-        for f in info.get("filters") or []:
-            if f.get("filterType") == "PRICE_FILTER":
-                tick = float(f.get("tickSize") or tick)
-                break
+        tick = self._price_tick(info)
+        px = _to_decimal(price)
         if tick <= 0:
-            return f"{price:.8f}".rstrip("0").rstrip(".")
-        rounded = round(round(price / tick) * tick, 10)
-        decimals = max(0, str(tick).rstrip("0")[::-1].find("."))
-        return f"{rounded:.{decimals}f}"
+            return f"{px:.8f}".rstrip("0").rstrip(".")
+        ticks = (px / tick).to_integral_value(rounding=ROUND_HALF_UP)
+        rounded = ticks * tick
+        return _format_decimal(rounded, _decimals_from_step(tick))
 
-    def round_qty(self, symbol: str, qty: float) -> str:
+    def round_qty(
+        self,
+        symbol: str,
+        qty: float,
+        *,
+        price: float | None = None,
+    ) -> str:
+        """Floor qty to stepSize; enforce minQty and optional minNotional."""
         info = self.exchange_info_symbol(symbol)
-        step = 0.001
-        min_qty = 0.0
-        for f in info.get("filters") or []:
-            if f.get("filterType") == "LOT_SIZE":
-                step = float(f.get("stepSize") or step)
-                min_qty = float(f.get("minQty") or 0)
-                break
+        step, min_qty, min_notional = self._lot_filters(info)
+        raw = _to_decimal(qty)
         if step <= 0:
-            return f"{qty:.8f}".rstrip("0").rstrip(".")
-        rounded = max(min_qty, round(round(qty / step) * step, 10))
-        decimals = max(0, str(step).rstrip("0")[::-1].find("."))
-        return f"{rounded:.{decimals}f}"
+            return f"{raw:.8f}".rstrip("0").rstrip(".")
+        steps = (raw / step).to_integral_value(rounding=ROUND_DOWN)
+        rounded = steps * step
+        if rounded < min_qty:
+            # Bump to minQty floored/aligned to step (ceil toward minQty).
+            if min_qty > 0:
+                min_steps = (min_qty / step).to_integral_value(rounding=ROUND_HALF_UP)
+                if min_steps * step < min_qty:
+                    min_steps += 1
+                rounded = min_steps * step
+            else:
+                rounded = Decimal("0")
+        if price is not None and min_notional > 0 and rounded > 0:
+            px = _to_decimal(price)
+            if px > 0:
+                while rounded * px < min_notional:
+                    rounded += step
+        return _format_decimal(rounded, _decimals_from_step(step))
 
     def book_ticker(self, symbol: str) -> tuple[float, float]:
         data = self.public_get("/fapi/v1/ticker/bookTicker", {"symbol": symbol.upper()})
