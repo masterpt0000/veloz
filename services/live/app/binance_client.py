@@ -263,5 +263,78 @@ class BinanceFuturesClient:
             {"symbol": symbol.upper()},
         )
 
+    def min_notional(self, symbol: str) -> float:
+        info = self.exchange_info_symbol(symbol)
+        _step, _min_qty, min_notional = self._lot_filters(info)
+        return float(min_notional)
+
+    def leverage_brackets(self, symbol: str) -> list[dict[str, Any]]:
+        """Return leverageBracket rows for a symbol (signed when keys exist)."""
+        sym = symbol.upper()
+        if self.configured:
+            data = self.signed("GET", "/fapi/v1/leverageBracket", {"symbol": sym})
+        else:
+            # Public fallback — may 401 on some regions; callers should handle.
+            data = self.public_get("/fapi/v1/leverageBracket", {"symbol": sym})
+        if isinstance(data, list):
+            for row in data:
+                if str(row.get("symbol") or "").upper() == sym:
+                    return list(row.get("brackets") or [])
+            if len(data) == 1:
+                return list(data[0].get("brackets") or [])
+            return []
+        if isinstance(data, dict):
+            return list(data.get("brackets") or [])
+        return []
+
+    def max_leverage(self, symbol: str) -> int:
+        brackets = self.leverage_brackets(symbol)
+        if not brackets:
+            return 125
+        return max(int(b.get("initialLeverage") or 1) for b in brackets)
+
+    def set_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
+        return self.signed(
+            "POST",
+            "/fapi/v1/leverage",
+            {"symbol": symbol.upper(), "leverage": int(leverage)},
+        )
+
+    def set_margin_type(self, symbol: str, margin_type: str) -> dict[str, Any]:
+        """
+        Set ISOLATED / CROSSED. Tolerates Binance -4046
+        ("No need to change margin type.").
+        """
+        mt = str(margin_type).upper()
+        if mt == "CROSS":
+            mt = "CROSSED"
+        try:
+            return self.signed(
+                "POST",
+                "/fapi/v1/marginType",
+                {"symbol": symbol.upper(), "marginType": mt},
+            )
+        except BinanceFuturesError as exc:
+            msg = str(exc).lower()
+            if exc.code == -4046 or "no need to change" in msg:
+                log.info(
+                    "marginType already %s for %s (tolerated)",
+                    mt,
+                    symbol.upper(),
+                )
+                return {"msg": "No need to change margin type.", "code": -4046}
+            raise
+
+    def apply_account_prefs(
+        self,
+        symbol: str,
+        *,
+        leverage: int,
+        margin_type: str,
+    ) -> None:
+        """Apply leverage + margin type before opening a live position."""
+        self.set_leverage(symbol, leverage)
+        self.set_margin_type(symbol, margin_type)
+
 
 client = BinanceFuturesClient()

@@ -24,8 +24,50 @@ log = logging.getLogger("live.bots")
 
 BotMode = Literal["dry_run", "live"]
 SizingMode = Literal["pct_equity", "fixed_usdt"]
+SizingBasis = Literal["notional", "margin"]
+MarginType = Literal["ISOLATED", "CROSSED"]
 Desired = Literal["long", "short", "flat"]
 Engine = Literal["builder", "rci_dca"]
+
+DEFAULT_LEVERAGE = 5
+MIN_LEVERAGE = 1
+MAX_LEVERAGE_CAP = 125
+
+
+def clamp_leverage(value: Any, *, maximum: int = MAX_LEVERAGE_CAP) -> int:
+    try:
+        lev = int(value)
+    except (TypeError, ValueError):
+        lev = DEFAULT_LEVERAGE
+    return max(MIN_LEVERAGE, min(int(maximum), lev))
+
+
+def normalize_margin_type(value: Any) -> MarginType:
+    raw = str(value or "ISOLATED").strip().upper()
+    if raw in ("CROSS", "CROSSED"):
+        return "CROSSED"
+    return "ISOLATED"
+
+
+def normalize_sizing_basis(value: Any) -> SizingBasis:
+    raw = str(value or "notional").strip().lower()
+    if raw == "margin":
+        return "margin"
+    return "notional"
+
+
+def notional_from_sizing(
+    *,
+    sizing_value: float,
+    sizing_basis: SizingBasis,
+    leverage: int,
+) -> float:
+    """Resolve order notional from margin-or-notional sizing + leverage."""
+    base = max(0.0, float(sizing_value))
+    lev = max(MIN_LEVERAGE, int(leverage))
+    if sizing_basis == "margin":
+        return base * lev
+    return base
 
 
 @dataclass
@@ -53,6 +95,10 @@ class BotConfig:
     equity: list[dict[str, Any]] = field(default_factory=list)
     position: dict[str, Any] | None = None
     starting_equity: float = 10_000.0
+    # Futures account prefs (defaults keep older persisted bots compatible).
+    leverage: int = DEFAULT_LEVERAGE
+    margin_type: MarginType = "ISOLATED"
+    sizing_basis: SizingBasis = "notional"
 
     def public_dict(self, *, include_ledger: bool = False) -> dict[str, Any]:
         data = asdict(self)
@@ -102,6 +148,7 @@ def _state_file() -> Path:
 
 
 def _bot_from_row(row: dict[str, Any]) -> BotConfig:
+    # Compatible migration: older JSON rows lack leverage / margin / basis.
     return BotConfig(
         id=str(row["id"]),
         name=str(row.get("name") or row["id"]),
@@ -128,6 +175,9 @@ def _bot_from_row(row: dict[str, Any]) -> BotConfig:
         starting_equity=float(
             row.get("starting_equity") or settings.starting_equity
         ),
+        leverage=clamp_leverage(row.get("leverage", DEFAULT_LEVERAGE)),
+        margin_type=normalize_margin_type(row.get("margin_type")),
+        sizing_basis=normalize_sizing_basis(row.get("sizing_basis")),
     )
 
 
@@ -182,10 +232,20 @@ def create_bot(
     sizing_mode: SizingMode,
     sizing_value: float,
     strategy_name: str = "",
+    leverage: int = DEFAULT_LEVERAGE,
+    margin_type: MarginType = "ISOLATED",
+    sizing_basis: SizingBasis = "notional",
+    max_leverage: int | None = None,
 ) -> BotConfig:
     if mode == "live" and not settings.allow_live:
         raise ValueError(
             "Live mode disabled on server (set ALLOW_LIVE=1 after keys are ready)."
+        )
+    cap = max_leverage if max_leverage is not None else MAX_LEVERAGE_CAP
+    lev = clamp_leverage(leverage, maximum=cap)
+    if lev != int(leverage):
+        raise ValueError(
+            f"leverage must be between {MIN_LEVERAGE} and {cap} for this symbol"
         )
     with _lock:
         if len(_bots) >= settings.max_bots:
@@ -207,6 +267,9 @@ def create_bot(
             created_at=utc_now(),
             starting_equity=start_eq,
             equity=[{"at": utc_now(), "equity": start_eq, "reason": "start"}],
+            leverage=lev,
+            margin_type=normalize_margin_type(margin_type),
+            sizing_basis=normalize_sizing_basis(sizing_basis),
         )
         _bots[bot.id] = bot
     save_state()
@@ -231,6 +294,18 @@ def update_bot(bot_id: str, **patch: Any) -> BotConfig:
             bot.sizing_value = float(patch["sizing_value"])
         if "name" in patch and patch["name"]:
             bot.name = str(patch["name"])
+        if "leverage" in patch and patch["leverage"] is not None:
+            cap = int(patch.get("max_leverage") or MAX_LEVERAGE_CAP)
+            lev = clamp_leverage(patch["leverage"], maximum=cap)
+            if lev != int(patch["leverage"]):
+                raise ValueError(
+                    f"leverage must be between {MIN_LEVERAGE} and {cap}"
+                )
+            bot.leverage = lev
+        if "margin_type" in patch and patch["margin_type"] is not None:
+            bot.margin_type = normalize_margin_type(patch["margin_type"])
+        if "sizing_basis" in patch and patch["sizing_basis"] is not None:
+            bot.sizing_basis = normalize_sizing_basis(patch["sizing_basis"])
     save_state()
     return bot  # type: ignore[return-value]
 

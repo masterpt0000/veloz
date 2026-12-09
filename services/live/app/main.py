@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import bots as bot_store
-from .binance_client import client
+from .binance_client import BinanceFuturesError, client
 from .config import settings
 from .ledger import clamp_limit
 from .runner import start_runner, stop_runner
@@ -41,6 +41,11 @@ class BotCreateRequest(BaseModel):
     mode: Literal["dry_run", "live"] = "dry_run"
     sizingMode: Literal["pct_equity", "fixed_usdt"] = "fixed_usdt"
     sizingValue: float = 50
+    sizingBasis: Literal["notional", "margin"] = "notional"
+    leverage: int = Field(default=bot_store.DEFAULT_LEVERAGE, ge=1, le=125)
+    marginType: Literal["ISOLATED", "CROSSED", "isolated", "crossed", "cross"] = (
+        "ISOLATED"
+    )
     strategyName: str = ""
 
 
@@ -50,11 +55,24 @@ class BotPatchRequest(BaseModel):
     mode: Literal["dry_run", "live"] | None = None
     sizingMode: Literal["pct_equity", "fixed_usdt"] | None = None
     sizingValue: float | None = None
+    sizingBasis: Literal["notional", "margin"] | None = None
+    leverage: int | None = Field(default=None, ge=1, le=125)
+    marginType: (
+        Literal["ISOLATED", "CROSSED", "isolated", "crossed", "cross"] | None
+    ) = None
 
 
 class AccountResponse(BaseModel):
     configured: bool
     availableUsdt: float | None = None
+    note: str | None = None
+
+
+class FuturesMetaResponse(BaseModel):
+    symbol: str
+    maxLeverage: int
+    minNotional: float
+    brackets: list[dict[str, Any]] = Field(default_factory=list)
     note: str | None = None
 
 
@@ -126,11 +144,45 @@ def summary(_: None = Depends(require_api_key)) -> dict[str, Any]:
     return bot_store.aggregate_summary()
 
 
+@app.get("/futures-meta/{symbol}", response_model=FuturesMetaResponse)
+def futures_meta(
+    symbol: str,
+    _: None = Depends(require_api_key),
+) -> FuturesMetaResponse:
+    """Symbol leverage brackets + minNotional for UI validation (no orders)."""
+    sym = symbol.upper().strip()
+    max_lev = bot_store.MAX_LEVERAGE_CAP
+    min_notional = 5.0
+    brackets: list[dict[str, Any]] = []
+    note: str | None = None
+    try:
+        brackets = client.leverage_brackets(sym)
+        if brackets:
+            max_lev = max(int(b.get("initialLeverage") or 1) for b in brackets)
+        min_notional = client.min_notional(sym)
+    except BinanceFuturesError as exc:
+        note = f"binance meta unavailable: {exc}"
+    except Exception:  # noqa: BLE001
+        note = "binance meta unavailable"
+    return FuturesMetaResponse(
+        symbol=sym,
+        maxLeverage=max_lev,
+        minNotional=float(min_notional),
+        brackets=brackets,
+        note=note,
+    )
+
+
 @app.post("/bots", status_code=201)
 def create_bot(
     body: BotCreateRequest,
     _: None = Depends(require_api_key),
 ) -> dict[str, Any]:
+    max_lev = bot_store.MAX_LEVERAGE_CAP
+    try:
+        max_lev = client.max_leverage(body.symbol)
+    except Exception:  # noqa: BLE001
+        max_lev = bot_store.MAX_LEVERAGE_CAP
     try:
         bot = bot_store.create_bot(
             name=body.name or body.strategyName or body.symbol,
@@ -142,10 +194,18 @@ def create_bot(
             sizing_mode=body.sizingMode,
             sizing_value=body.sizingValue,
             strategy_name=body.strategyName,
+            leverage=body.leverage,
+            margin_type=bot_store.normalize_margin_type(body.marginType),
+            sizing_basis=body.sizingBasis,
+            max_leverage=max_lev,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    bot_store.append_event(bot.id, "created")
+    bot_store.append_event(
+        bot.id,
+        f"created leverage={bot.leverage}x margin={bot.margin_type} "
+        f"sizing={bot.sizing_basis}",
+    )
     return bot.public_dict()
 
 
@@ -207,6 +267,13 @@ def patch_bot(
     body: BotPatchRequest,
     _: None = Depends(require_api_key),
 ) -> dict[str, Any]:
+    max_lev = bot_store.MAX_LEVERAGE_CAP
+    existing = bot_store.get_bot(bot_id)
+    if existing is not None and body.leverage is not None:
+        try:
+            max_lev = client.max_leverage(existing.symbol)
+        except Exception:  # noqa: BLE001
+            max_lev = bot_store.MAX_LEVERAGE_CAP
     try:
         bot = bot_store.update_bot(
             bot_id,
@@ -215,6 +282,14 @@ def patch_bot(
             mode=body.mode,
             sizing_mode=body.sizingMode,
             sizing_value=body.sizingValue,
+            sizing_basis=body.sizingBasis,
+            leverage=body.leverage,
+            margin_type=(
+                bot_store.normalize_margin_type(body.marginType)
+                if body.marginType is not None
+                else None
+            ),
+            max_leverage=max_lev,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="bot not found") from None
