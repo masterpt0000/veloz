@@ -1,12 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearStrategies,
   createSeedLibrary,
+  createStrategy,
+  deleteStrategies,
+  deleteStrategy,
   duplicateStrategy,
+  emptyLibrary,
   filterAndSortStrategies,
+  getActive,
+  loadLibrary,
   normalizeTags,
   setStrategyFavorite,
   setStrategyTags,
 } from './strategyStore'
+
+const STORAGE_KEY = 'veloz.strategies.v1'
 
 describe('strategy tags / favorites / duplicate', () => {
   it('normalizes tags', () => {
@@ -47,5 +56,84 @@ describe('strategy tags / favorites / duplicate', () => {
       sort: 'recent',
     })
     expect(tagged.map((s) => s.id)).toEqual([b.id])
+  })
+})
+
+describe('strategy delete / empty library', () => {
+  const store = new Map<string, string>()
+
+  beforeEach(() => {
+    store.clear()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      },
+      removeItem: (k: string) => {
+        store.delete(k)
+      },
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('allows deleting the last strategy into an empty library', () => {
+    let lib = createStrategy(emptyLibrary(), 'Só uma')
+    expect(lib.strategies).toHaveLength(1)
+    lib = deleteStrategy(lib, lib.activeId)
+    expect(lib.strategies).toHaveLength(0)
+    expect(lib.activeId).toBe('')
+    expect(getActive(lib)).toBeUndefined()
+  })
+
+  it('deleteStrategies removes many and can empty the library', () => {
+    const lib = createSeedLibrary()
+    const ids = lib.strategies.map((s) => s.id)
+    const cleared = deleteStrategies(lib, ids)
+    expect(cleared).toEqual(emptyLibrary())
+  })
+
+  it('clearStrategies returns empty library', () => {
+    expect(clearStrategies()).toEqual(emptyLibrary())
+  })
+
+  it('persists empty library without re-seeding on load', () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ activeId: '', strategies: [] }),
+    )
+    const loaded = loadLibrary()
+    expect(loaded.strategies).toHaveLength(0)
+    expect(getActive(loaded)).toBeUndefined()
+  })
+
+  it('does not resurrect deleted seed strategies on reload', () => {
+    const seeded = createSeedLibrary()
+    const keep = seeded.strategies[0]
+    const trimmed = {
+      activeId: keep.id,
+      strategies: [keep],
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed))
+    const loaded = loadLibrary()
+    expect(loaded.strategies).toHaveLength(1)
+    expect(loaded.strategies[0].id).toBe(keep.id)
+    expect(loaded.strategies[0].name).toBe(keep.name)
+    expect(loaded.strategies.some((s) => s.name === 'SMA Cross 20/50')).toBe(
+      false,
+    )
+  })
+
+  it('seeds only when storage key is missing', () => {
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    const first = loadLibrary()
+    expect(first.strategies.length).toBeGreaterThan(0)
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ activeId: '', strategies: [] }),
+    )
+    expect(loadLibrary().strategies).toHaveLength(0)
   })
 })

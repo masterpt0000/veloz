@@ -165,56 +165,33 @@ export function createSeedLibrary(): StrategyLibrary {
   }
 }
 
-/** Ensure existing libraries get the imported RCI+DCA strategy once. */
-export function ensureRciDcaStrategy(library: StrategyLibrary): StrategyLibrary {
-  if (library.strategies.some((s) => s.engine === 'rci_dca')) return library
-  const rci = makeRciDcaStrategy()
-  return {
-    ...library,
-    strategies: [...library.strategies, rci],
-  }
+export function emptyLibrary(): StrategyLibrary {
+  return { activeId: '', strategies: [] }
 }
 
-export function ensureBuilderStrategy(library: StrategyLibrary): StrategyLibrary {
-  if (library.strategies.some((s) => s.engine === 'builder')) return library
-  const builder = makeBuilderStrategy()
-  return {
-    ...library,
-    strategies: [...library.strategies, builder],
-  }
-}
-
+/**
+ * Load the strategy library from localStorage.
+ * First visit (no key) seeds samples once. An explicitly empty saved library
+ * stays empty — deleted strategies (including seeds) must not reappear.
+ */
 export function loadLibrary(): StrategyLibrary {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return createSeedLibrary()
     const parsed = JSON.parse(raw) as StrategyLibrary
-    if (
-      !parsed ||
-      !Array.isArray(parsed.strategies) ||
-      parsed.strategies.length === 0
-    ) {
+    if (!parsed || !Array.isArray(parsed.strategies)) {
       return createSeedLibrary()
     }
     const strategies = parsed.strategies
       .filter((s) => s && typeof s.id === 'string' && typeof s.name === 'string')
       .map((s) => migrateStrategy(s as SavedStrategy))
-    if (!strategies.length) return createSeedLibrary()
-    const withExtras = ensureBuilderStrategy(
-      ensureRciDcaStrategy({
-        activeId: parsed.activeId,
-        strategies,
-      }),
-    )
-    const withTemplates = {
-      ...withExtras,
-      strategies: ensureTemplateStrategies(withExtras.strategies),
-    }
+    if (!strategies.length) return emptyLibrary()
     const activeId =
-      withTemplates.strategies.some((s) => s.id === parsed.activeId)
+      typeof parsed.activeId === 'string' &&
+      strategies.some((s) => s.id === parsed.activeId)
         ? parsed.activeId
-        : withTemplates.strategies[0].id
-    return { activeId, strategies: withTemplates.strategies }
+        : strategies[0].id
+    return { activeId, strategies }
   } catch {
     return createSeedLibrary()
   }
@@ -255,7 +232,8 @@ export function flushSaveLibrary(): void {
   }
 }
 
-export function getActive(library: StrategyLibrary): SavedStrategy {
+export function getActive(library: StrategyLibrary): SavedStrategy | undefined {
+  if (!library.strategies.length) return undefined
   return (
     library.strategies.find((s) => s.id === library.activeId) ??
     library.strategies[0]
@@ -521,11 +499,31 @@ export function deleteStrategy(
   library: StrategyLibrary,
   id: string,
 ): StrategyLibrary {
-  if (library.strategies.length <= 1) return library
   const strategies = library.strategies.filter((s) => s.id !== id)
+  if (!strategies.length) return emptyLibrary()
   const activeId =
     library.activeId === id ? strategies[0].id : library.activeId
   return { activeId, strategies }
+}
+
+/** Delete several strategies by id (order preserved for survivors). */
+export function deleteStrategies(
+  library: StrategyLibrary,
+  ids: Iterable<string>,
+): StrategyLibrary {
+  const remove = new Set(ids)
+  if (!remove.size) return library
+  const strategies = library.strategies.filter((s) => !remove.has(s.id))
+  if (!strategies.length) return emptyLibrary()
+  const activeId = strategies.some((s) => s.id === library.activeId)
+    ? library.activeId
+    : strategies[0].id
+  return { activeId, strategies }
+}
+
+/** Clear the entire library (empty state — no auto re-seed until storage wiped). */
+export function clearStrategies(): StrategyLibrary {
+  return emptyLibrary()
 }
 
 /** Insert an imported / template strategy and make it active. */
