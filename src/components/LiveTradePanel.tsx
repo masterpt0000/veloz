@@ -45,6 +45,8 @@ interface LiveTradePanelProps {
   symbolId: string
   timeframe: Timeframe
   resolveRun: () => LiveRunConfig
+  /** Full page layout (always open, room for bots + detail side by side). */
+  layout?: 'compact' | 'page'
 }
 
 function fmtTime(iso: string | null | undefined): string {
@@ -98,8 +100,10 @@ export function LiveTradePanel({
   symbolId,
   timeframe,
   resolveRun,
+  layout = 'compact',
 }: LiveTradePanelProps) {
-  const [open, setOpen] = useState(false)
+  const isPage = layout === 'page'
+  const [open, setOpen] = useState(isPage)
   const [keyDraft, setKeyDraft] = useState(() => getLiveApiKey())
   const [bots, setBots] = useState<LiveBot[]>([])
   const [summary, setSummary] = useState<LiveSummary | null>(null)
@@ -176,15 +180,17 @@ export function LiveTradePanel({
     }
   }
 
+  const panelOpen = isPage || open
+
   useEffect(() => {
-    if (!open) return
+    if (!panelOpen) return
     void refresh()
     const t = window.setInterval(() => void refresh(), 12_000)
     return () => window.clearInterval(t)
-  }, [open])
+  }, [panelOpen])
 
   useEffect(() => {
-    if (!open) return
+    if (!panelOpen) return
     let cancelled = false
     void (async () => {
       try {
@@ -201,17 +207,17 @@ export function LiveTradePanel({
     return () => {
       cancelled = true
     }
-  }, [open, symbolId])
+  }, [panelOpen, symbolId])
 
   useEffect(() => {
-    if (!open || !selectedId) {
+    if (!panelOpen || !selectedId) {
       setDetail(null)
       return
     }
     void refreshDetail(selectedId)
     const t = window.setInterval(() => void refreshDetail(selectedId), 12_000)
     return () => window.clearInterval(t)
-  }, [open, selectedId])
+  }, [panelOpen, selectedId])
 
   function saveKey() {
     setLiveApiKey(keyDraft)
@@ -288,18 +294,23 @@ export function LiveTradePanel({
   const stats = summary
 
   return (
-    <section className={`optimize-panel${open ? ' open' : ''}`}>
-      <button
-        type="button"
-        className="btn ghost optimize-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? 'Ocultar live trade' : 'Live trade (LAN)'}
-      </button>
+    <section
+      className={`optimize-panel${panelOpen ? ' open' : ''}${isPage ? ' live-trade-page' : ''}`}
+    >
+      {!isPage && (
+        <button
+          type="button"
+          className="btn ghost optimize-toggle"
+          aria-expanded={panelOpen}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {panelOpen ? 'Ocultar live trade' : 'Live trade (LAN)'}
+        </button>
+      )}
+      {isPage && <h2 className="page-panel-title">Live trade</h2>}
 
-      {open && (
-        <div className="optimize-body">
+      {panelOpen && (
+        <div className={`optimize-body${isPage ? ' live-page-body' : ''}`}>
           <p className="muted builder-hint">
             Bots 24/7 no servidor LAN (m4st3r). O browser só fala com a live-api
             via chave de sessão — as keys Binance ficam no servidor. Entradas /
@@ -480,107 +491,114 @@ export function LiveTradePanel({
             </p>
           )}
 
-          {bots.length > 0 && (
-            <div className="live-bots-wrap">
-              <table className="live-bots-table">
-                <thead>
-                  <tr>
-                    <th>Bot</th>
-                    <th>Modo</th>
-                    <th>Pos</th>
-                    <th>PnL</th>
-                    <th>On</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {bots.map((b) => {
-                    const st = b.stats
-                    const pos =
-                      b.position?.side && b.position.side !== 'flat'
-                        ? b.position.side
-                        : b.tracked_side
-                    const selected = selectedId === b.id
-                    return (
-                      <tr
-                        key={b.id}
-                        className={selected ? 'live-bot-row selected' : 'live-bot-row'}
-                        onClick={() =>
-                          setSelectedId((cur) => (cur === b.id ? null : b.id))
-                        }
-                      >
-                        <td>
-                          <div className="live-bot-name">{b.name}</div>
-                          <div className="muted live-bot-meta">
-                            {b.symbol} · {b.timeframe} ·{' '}
-                            {b.leverage ?? DEFAULT_LIVE_LEVERAGE}x{' '}
-                            {b.margin_type === 'CROSSED' ? 'cross' : 'iso'}
-                            {b.last_error ? ` · ${b.last_error}` : ''}
-                          </div>
-                        </td>
-                        <td>{b.mode === 'dry_run' ? 'dry' : 'live'}</td>
-                        <td>
-                          {pos}
-                          {b.desired !== pos ? (
-                            <span className="muted"> → {b.desired}</span>
-                          ) : null}
-                        </td>
-                        <td
-                          className={
-                            (st?.totalPnl ?? 0) >= 0 ? 'pnl-pos' : 'pnl-neg'
-                          }
-                        >
-                          {formatPnl(st?.totalPnl)}
-                          <div className="muted">
-                            {st?.tradeCount ?? 0}t ·{' '}
-                            {(st?.winRatePct ?? 0).toFixed(0)}%
-                          </div>
-                        </td>
-                        <td>{b.enabled ? 'sim' : 'não'}</td>
-                        <td
-                          className="live-bot-actions"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            className="btn ghost"
-                            disabled={busy}
-                            onClick={() => void toggleEnabled(b)}
-                          >
-                            {b.enabled ? 'Pausar' : 'Retomar'}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn ghost"
-                            disabled={busy}
-                            onClick={() => void removeBot(b)}
-                          >
-                            Remover
-                          </button>
-                        </td>
+          <div className={isPage ? 'live-page-main' : undefined}>
+            <div className={isPage ? 'live-page-bots' : undefined}>
+              {bots.length > 0 && (
+                <div className="live-bots-wrap">
+                  <table className="live-bots-table">
+                    <thead>
+                      <tr>
+                        <th>Bot</th>
+                        <th>Modo</th>
+                        <th>Pos</th>
+                        <th>PnL</th>
+                        <th>On</th>
+                        <th />
                       </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
+                    </thead>
+                    <tbody>
+                      {bots.map((b) => {
+                        const st = b.stats
+                        const pos =
+                          b.position?.side && b.position.side !== 'flat'
+                            ? b.position.side
+                            : b.tracked_side
+                        const selected = selectedId === b.id
+                        return (
+                          <tr
+                            key={b.id}
+                            className={
+                              selected ? 'live-bot-row selected' : 'live-bot-row'
+                            }
+                            onClick={() =>
+                              setSelectedId((cur) =>
+                                cur === b.id ? null : b.id,
+                              )
+                            }
+                          >
+                            <td>
+                              <div className="live-bot-name">{b.name}</div>
+                              <div className="muted live-bot-meta">
+                                {b.symbol} · {b.timeframe} ·{' '}
+                                {b.leverage ?? DEFAULT_LIVE_LEVERAGE}x{' '}
+                                {b.margin_type === 'CROSSED' ? 'cross' : 'iso'}
+                                {b.last_error ? ` · ${b.last_error}` : ''}
+                              </div>
+                            </td>
+                            <td>{b.mode === 'dry_run' ? 'dry' : 'live'}</td>
+                            <td>
+                              {pos}
+                              {b.desired !== pos ? (
+                                <span className="muted"> → {b.desired}</span>
+                              ) : null}
+                            </td>
+                            <td
+                              className={
+                                (st?.totalPnl ?? 0) >= 0 ? 'pnl-pos' : 'pnl-neg'
+                              }
+                            >
+                              {formatPnl(st?.totalPnl)}
+                              <div className="muted">
+                                {st?.tradeCount ?? 0}t ·{' '}
+                                {(st?.winRatePct ?? 0).toFixed(0)}%
+                              </div>
+                            </td>
+                            <td>{b.enabled ? 'sim' : 'não'}</td>
+                            <td
+                              className="live-bot-actions"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                disabled={busy}
+                                onClick={() => void toggleEnabled(b)}
+                              >
+                                {b.enabled ? 'Pausar' : 'Retomar'}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                disabled={busy}
+                                onClick={() => void removeBot(b)}
+                              >
+                                Remover
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
-          )}
 
-          {selectedId && (
-            <div className="live-bot-detail">
-              <div className="live-detail-head">
-                <h4>
-                  {detail?.name ?? 'Bot'} · detalhe
-                  {detail?.mode === 'dry_run' ? ' (dry-run)' : ''}
-                </h4>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => setSelectedId(null)}
-                >
-                  Fechar
-                </button>
-              </div>
+            {selectedId && (
+              <div className="live-bot-detail">
+                <div className="live-detail-head">
+                  <h4>
+                    {detail?.name ?? 'Bot'} · detalhe
+                    {detail?.mode === 'dry_run' ? ' (dry-run)' : ''}
+                  </h4>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => setSelectedId(null)}
+                  >
+                    Fechar
+                  </button>
+                </div>
 
               {detailError && (
                 <p className="error-banner" role="alert">
@@ -785,7 +803,8 @@ export function LiveTradePanel({
                 </>
               )}
             </div>
-          )}
+            )}
+          </div>
         </div>
       )}
     </section>
