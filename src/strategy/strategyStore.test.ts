@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  __resetStrategyStorePersistenceForTests,
   clearStrategies,
   createSeedLibrary,
   createStrategy,
@@ -11,6 +12,7 @@ import {
   getActive,
   loadLibrary,
   normalizeTags,
+  saveLibrary,
   setStrategyFavorite,
   setStrategyTags,
 } from './strategyStore'
@@ -64,6 +66,7 @@ describe('strategy delete / empty library', () => {
 
   beforeEach(() => {
     store.clear()
+    __resetStrategyStorePersistenceForTests()
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => {
@@ -76,6 +79,7 @@ describe('strategy delete / empty library', () => {
   })
 
   afterEach(() => {
+    __resetStrategyStorePersistenceForTests()
     vi.unstubAllGlobals()
   })
 
@@ -135,5 +139,78 @@ describe('strategy delete / empty library', () => {
       JSON.stringify({ activeId: '', strategies: [] }),
     )
     expect(loadLibrary().strategies).toHaveLength(0)
+  })
+})
+
+describe('strategy library persistence races', () => {
+  const store = new Map<string, string>()
+
+  beforeEach(() => {
+    store.clear()
+    __resetStrategyStorePersistenceForTests()
+    vi.useFakeTimers()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      },
+      removeItem: (k: string) => {
+        store.delete(k)
+      },
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    __resetStrategyStorePersistenceForTests()
+    vi.unstubAllGlobals()
+  })
+
+  it('immediate clear is visible in localStorage before debounce would fire', () => {
+    const full = createSeedLibrary()
+    saveLibrary(full, { immediate: true })
+    expect(JSON.parse(store.get(STORAGE_KEY)!).strategies.length).toBeGreaterThan(
+      0,
+    )
+
+    saveLibrary(clearStrategies(), { immediate: true })
+    const mid = JSON.parse(store.get(STORAGE_KEY)!)
+    expect(mid.strategies).toEqual([])
+    expect(loadLibrary().strategies).toEqual([])
+  })
+
+  it('debounced save of an older full library cannot overwrite a newer empty rev', () => {
+    const full = createSeedLibrary()
+    saveLibrary(full, { immediate: true })
+    const revAfterFull = JSON.parse(store.get(STORAGE_KEY)!).rev as number
+
+    // Simulate a stale tab that still has `full` in memory and schedules a debounce
+    // AFTER another tab already cleared with a higher rev.
+    __resetStrategyStorePersistenceForTests()
+    // Stale memory starts behind storage
+    store.set(
+      STORAGE_KEY,
+      JSON.stringify({
+        activeId: '',
+        strategies: [],
+        rev: revAfterFull + 1,
+      }),
+    )
+    // Stale tab never called loadLibrary — memoryRev is 0, tries to write full
+    saveLibrary(full, { immediate: true })
+    const after = JSON.parse(store.get(STORAGE_KEY)!)
+    expect(after.strategies).toEqual([])
+    expect(after.rev).toBe(revAfterFull + 1)
+  })
+
+  it('debounced empty save still persists after 400ms when not immediate', () => {
+    const full = createSeedLibrary()
+    saveLibrary(full, { immediate: true })
+    saveLibrary(clearStrategies())
+    expect(JSON.parse(store.get(STORAGE_KEY)!).strategies.length).toBeGreaterThan(
+      0,
+    )
+    vi.advanceTimersByTime(400)
+    expect(JSON.parse(store.get(STORAGE_KEY)!).strategies).toEqual([])
   })
 })

@@ -62,6 +62,11 @@ export function normalizeTags(raw: unknown): string[] {
 export interface StrategyLibrary {
   activeId: string
   strategies: SavedStrategy[]
+  /**
+   * Monotonic revision written to localStorage so a stale debounced save or
+   * another tab with an older in-memory library cannot resurrect deleted strategies.
+   */
+  rev?: number
 }
 
 const BLANK_TEMPLATE = `/**
@@ -169,6 +174,9 @@ export function emptyLibrary(): StrategyLibrary {
   return { activeId: '', strategies: [] }
 }
 
+/** In-memory revision — bumped on every successful write / load. */
+let memoryRev = 0
+
 /**
  * Load the strategy library from localStorage.
  * First visit (no key) seeds samples once. An explicitly empty saved library
@@ -178,20 +186,23 @@ export function loadLibrary(): StrategyLibrary {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return createSeedLibrary()
-    const parsed = JSON.parse(raw) as StrategyLibrary
+    const parsed = JSON.parse(raw) as StrategyLibrary & { rev?: unknown }
     if (!parsed || !Array.isArray(parsed.strategies)) {
       return createSeedLibrary()
     }
+    memoryRev = typeof parsed.rev === 'number' && parsed.rev > 0 ? parsed.rev : 0
     const strategies = parsed.strategies
       .filter((s) => s && typeof s.id === 'string' && typeof s.name === 'string')
       .map((s) => migrateStrategy(s as SavedStrategy))
-    if (!strategies.length) return emptyLibrary()
+    if (!strategies.length) {
+      return { ...emptyLibrary(), rev: memoryRev }
+    }
     const activeId =
       typeof parsed.activeId === 'string' &&
       strategies.some((s) => s.id === parsed.activeId)
         ? parsed.activeId
         : strategies[0].id
-    return { activeId, strategies }
+    return { activeId, strategies, rev: memoryRev }
   } catch {
     return createSeedLibrary()
   }
@@ -199,21 +210,68 @@ export function loadLibrary(): StrategyLibrary {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let pendingSave: StrategyLibrary | null = null
+/** Generation counter — drop superseded debounced callbacks. */
+let saveGeneration = 0
 
-function writeLibrary(library: StrategyLibrary): void {
+function readStoredRev(): number {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(library))
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return 0
+    const parsed = JSON.parse(raw) as { rev?: unknown }
+    return typeof parsed.rev === 'number' && parsed.rev > 0 ? parsed.rev : 0
   } catch {
-    /* quota / private mode — ignore */
+    return 0
   }
 }
 
+/**
+ * Write library to localStorage. Skips when storage already has a newer rev
+ * (another tab persisted a delete/update first) so stale state cannot resurrect.
+ */
+function writeLibrary(library: StrategyLibrary): boolean {
+  try {
+    const storedRev = readStoredRev()
+    if (storedRev > memoryRev) {
+      return false
+    }
+    memoryRev = Math.max(memoryRev, storedRev) + 1
+    const payload: StrategyLibrary = {
+      activeId: library.activeId,
+      strategies: library.strategies,
+      rev: memoryRev,
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export type SaveLibraryOptions = {
+  /** Persist now (deletes / clears / imports). Default debounces 400ms for typing. */
+  immediate?: boolean
+}
+
 /** Persist strategy library (debounced — typing must not hit localStorage every key). */
-export function saveLibrary(library: StrategyLibrary): void {
+export function saveLibrary(
+  library: StrategyLibrary,
+  opts?: SaveLibraryOptions,
+): void {
+  const generation = ++saveGeneration
   pendingSave = library
+  if (opts?.immediate) {
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    pendingSave = null
+    writeLibrary(library)
+    return
+  }
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
     saveTimer = null
+    if (generation !== saveGeneration) return
     const next = pendingSave
     pendingSave = null
     if (next) writeLibrary(next)
@@ -230,6 +288,17 @@ export function flushSaveLibrary(): void {
     writeLibrary(pendingSave)
     pendingSave = null
   }
+}
+
+/** Test helper: reset module save/rev state between unit tests. */
+export function __resetStrategyStorePersistenceForTests(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  pendingSave = null
+  saveGeneration = 0
+  memoryRev = 0
 }
 
 export function getActive(library: StrategyLibrary): SavedStrategy | undefined {
