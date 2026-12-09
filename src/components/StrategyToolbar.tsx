@@ -5,7 +5,6 @@ import {
   type SavedStrategy,
   type StrategySortMode,
 } from '../strategy/strategyStore'
-import { STRATEGY_TEMPLATES } from '../strategy/strategyTemplates'
 
 interface StrategyToolbarProps {
   strategies: SavedStrategy[]
@@ -17,6 +16,7 @@ interface StrategyToolbarProps {
   onCreate: () => void
   onRename: () => void
   onDelete: () => void
+  onDeleteAll?: () => void
   onDuplicate?: () => void
   onToggleFavorite?: (id: string) => void
   onTagsChange?: (id: string, tags: string[]) => void
@@ -25,7 +25,6 @@ interface StrategyToolbarProps {
   onExport?: () => void
   onCopyExport?: () => void
   onImportJson?: (text: string) => void
-  onAddTemplate?: (templateId: string) => void
   onToggleHistory?: () => void
   historyCount?: number
 }
@@ -39,6 +38,7 @@ export function StrategyToolbar({
   onCreate,
   onRename,
   onDelete,
+  onDeleteAll,
   onDuplicate,
   onToggleFavorite,
   onTagsChange,
@@ -47,13 +47,12 @@ export function StrategyToolbar({
   onExport,
   onCopyExport,
   onImportJson,
-  onAddTemplate,
   onToggleHistory,
   historyCount = 0,
 }: StrategyToolbarProps) {
-  const canDelete = strategies.length > 1
+  const hasStrategies = strategies.length > 0
+  const canDeleteAll = strategies.length > 1
   const fileRef = useRef<HTMLInputElement>(null)
-  const [templatesOpen, setTemplatesOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [tagFilter, setTagFilter] = useState('')
@@ -118,57 +117,59 @@ export function StrategyToolbar({
 
   return (
     <div className="strategy-toolbar-wrap">
-      <div className="strategy-list-filters" role="search">
-        <label className="strategy-filter-field">
-          <span className="visually-hidden">Pesquisar estratégias</span>
-          <input
-            type="search"
-            className="strategy-filter-input"
-            placeholder="Pesquisar…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            aria-label="Pesquisar estratégias"
-          />
-        </label>
-        <label className="strategy-filter-field">
-          <span className="visually-hidden">Filtrar por etiqueta</span>
-          <select
-            className="strategy-filter-select"
-            value={tagFilter}
-            onChange={(e) => setTagFilter(e.target.value)}
-            aria-label="Filtrar por etiqueta"
+      {hasStrategies && (
+        <div className="strategy-list-filters" role="search">
+          <label className="strategy-filter-field">
+            <span className="visually-hidden">Pesquisar estratégias</span>
+            <input
+              type="search"
+              className="strategy-filter-input"
+              placeholder="Pesquisar…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label="Pesquisar estratégias"
+            />
+          </label>
+          <label className="strategy-filter-field">
+            <span className="visually-hidden">Filtrar por etiqueta</span>
+            <select
+              className="strategy-filter-select"
+              value={tagFilter}
+              onChange={(e) => setTagFilter(e.target.value)}
+              aria-label="Filtrar por etiqueta"
+            >
+              <option value="">Todas as etiquetas</option>
+              {allTags.map((tag) => (
+                <option key={tag} value={tag}>
+                  {tag}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="strategy-filter-field">
+            <span className="visually-hidden">Ordenar</span>
+            <select
+              className="strategy-filter-select"
+              value={sort}
+              onChange={(e) => setSort(e.target.value as StrategySortMode)}
+              aria-label="Ordenar estratégias"
+            >
+              <option value="favorites">Favoritos primeiro</option>
+              <option value="recent">Recentes</option>
+              <option value="name">Nome</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className={`btn ghost filter-fav${favoritesOnly ? ' active' : ''}`}
+            aria-pressed={favoritesOnly}
+            title="Só favoritos"
+            onClick={() => setFavoritesOnly((v) => !v)}
           >
-            <option value="">Todas as etiquetas</option>
-            {allTags.map((tag) => (
-              <option key={tag} value={tag}>
-                {tag}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="strategy-filter-field">
-          <span className="visually-hidden">Ordenar</span>
-          <select
-            className="strategy-filter-select"
-            value={sort}
-            onChange={(e) => setSort(e.target.value as StrategySortMode)}
-            aria-label="Ordenar estratégias"
-          >
-            <option value="favorites">Favoritos primeiro</option>
-            <option value="recent">Recentes</option>
-            <option value="name">Nome</option>
-          </select>
-        </label>
-        <button
-          type="button"
-          className={`btn ghost filter-fav${favoritesOnly ? ' active' : ''}`}
-          aria-pressed={favoritesOnly}
-          title="Só favoritos"
-          onClick={() => setFavoritesOnly((v) => !v)}
-        >
-          ★ Só favoritos
-        </button>
-      </div>
+            ★ Só favoritos
+          </button>
+        </div>
+      )}
 
       <div className="strategy-toolbar">
         <label className="strategy-select-field">
@@ -178,9 +179,11 @@ export function StrategyToolbar({
             value={active?.id ?? ''}
             onChange={(e) => onSelect(e.target.value)}
             aria-label="Escolher estratégia"
-            disabled={visible.length === 0}
+            disabled={!hasStrategies || visible.length === 0}
           >
-            {visible.length === 0 ? (
+            {!hasStrategies ? (
+              <option value="">Nenhuma estratégia</option>
+            ) : visible.length === 0 ? (
               <option value="">Nenhuma corresponde ao filtro</option>
             ) : (
               visible.map((s) => (
@@ -220,63 +223,45 @@ export function StrategyToolbar({
               type="button"
               className="btn ghost"
               onClick={onDuplicate}
+              disabled={!hasStrategies}
               title="Duplicar estratégia activa"
             >
               Duplicar
             </button>
           )}
 
-          {onAddTemplate && (
-            <div className="toolbar-menu">
-              <button
-                type="button"
-                className="btn ghost"
-                aria-expanded={templatesOpen}
-                onClick={() => {
-                  setTemplatesOpen((v) => !v)
-                  setShareOpen(false)
-                }}
-              >
-                Modelos
-              </button>
-              {templatesOpen && (
-                <div className="toolbar-menu-panel" role="menu">
-                  {STRATEGY_TEMPLATES.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className="toolbar-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        onAddTemplate(t.id)
-                        setTemplatesOpen(false)
-                      }}
-                    >
-                      <strong>{t.name}</strong>
-                      <span>{t.description}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <button type="button" className="btn ghost" onClick={onRename}>
+          <button
+            type="button"
+            className="btn ghost"
+            onClick={onRename}
+            disabled={!hasStrategies}
+          >
             Renomear
           </button>
           <button
             type="button"
             className="btn ghost danger"
             onClick={onDelete}
-            disabled={!canDelete}
-            title={
-              canDelete
-                ? 'Eliminar estratégia'
-                : 'Tem de ficar pelo menos uma'
-            }
+            disabled={!hasStrategies}
+            title="Eliminar estratégia"
           >
             Eliminar
           </button>
+          {onDeleteAll && (
+            <button
+              type="button"
+              className="btn ghost danger"
+              onClick={onDeleteAll}
+              disabled={!canDeleteAll}
+              title={
+                canDeleteAll
+                  ? 'Eliminar todas as estratégias'
+                  : 'Precisa de mais do que uma estratégia'
+              }
+            >
+              Eliminar todas
+            </button>
+          )}
 
           {(onExport || onImportJson) && (
             <div className="toolbar-menu">
@@ -284,10 +269,7 @@ export function StrategyToolbar({
                 type="button"
                 className="btn ghost"
                 aria-expanded={shareOpen}
-                onClick={() => {
-                  setShareOpen((v) => !v)
-                  setTemplatesOpen(false)
-                }}
+                onClick={() => setShareOpen((v) => !v)}
               >
                 Partilhar
               </button>
@@ -298,6 +280,7 @@ export function StrategyToolbar({
                       type="button"
                       className="toolbar-menu-item"
                       role="menuitem"
+                      disabled={!hasStrategies}
                       onClick={() => {
                         onExport()
                         setShareOpen(false)
@@ -312,6 +295,7 @@ export function StrategyToolbar({
                       type="button"
                       className="toolbar-menu-item"
                       role="menuitem"
+                      disabled={!hasStrategies}
                       onClick={() => {
                         void onCopyExport()
                         setShareOpen(false)
@@ -367,6 +351,7 @@ export function StrategyToolbar({
               type="button"
               className="btn ghost"
               onClick={onOpenBuilder}
+              disabled={!hasStrategies}
               title="Abre definições noutro separador"
             >
               Definir estratégia
@@ -389,7 +374,7 @@ export function StrategyToolbar({
               type="button"
               className="btn primary"
               onClick={onRun}
-              disabled={running}
+              disabled={running || !hasStrategies}
               title="Atalho: Ctrl+Enter (⌘+Enter no Mac)"
             >
               {running ? 'A executar…' : 'Executar backtest'}

@@ -240,6 +240,30 @@ export async function listLiveBots(): Promise<LiveBot[]> {
   return data.bots || []
 }
 
+/**
+ * Bots whose strategy_name or name matches any of the given strategy names
+ * (case-insensitive). Returns [] when live API is unavailable — callers should
+ * still allow delete; bots keep their own stored params.
+ */
+export async function findBotsLinkedToStrategyNames(
+  names: string[],
+): Promise<LiveBot[]> {
+  const wanted = new Set(
+    names.map((n) => n.trim().toLowerCase()).filter(Boolean),
+  )
+  if (!wanted.size || !isLiveApiConfigured() || !getLiveApiKey()) return []
+  try {
+    const bots = await listLiveBots()
+    return bots.filter((b) => {
+      const sn = (b.strategy_name || '').trim().toLowerCase()
+      const nm = (b.name || '').trim().toLowerCase()
+      return (sn && wanted.has(sn)) || (nm && wanted.has(nm))
+    })
+  } catch {
+    return []
+  }
+}
+
 export async function fetchLiveSummary(): Promise<LiveSummary> {
   const r = await liveFetch('/summary')
   if (!r.ok) throw new Error(`summary HTTP ${r.status}`)

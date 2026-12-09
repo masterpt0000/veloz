@@ -1,6 +1,6 @@
 /**
- * Ready-made strategy templates (builder specs + optional JS samples).
- * Seeded into the library alongside RCI+DCA.
+ * Ready-made builder strategy specs.
+ * Used for first-visit library seed and unit tests — not exposed as a Modelos UI.
  */
 
 import {
@@ -297,7 +297,7 @@ export interface StrategyTemplateMeta {
   build: () => SavedStrategy
 }
 
-/** Templates offered via «Modelos» UI (beyond seeds already in the library). */
+/** Named template builders (tests / optional programmatic add). Not a toolbar UI. */
 export const STRATEGY_TEMPLATES: StrategyTemplateMeta[] = [
   {
     id: 'sma_cross',
@@ -340,7 +340,7 @@ export const STRATEGY_TEMPLATES: StrategyTemplateMeta[] = [
   },
 ]
 
-/** Seed helpers: ensure library contains these named builder templates once. */
+/** First-visit seed only: append missing named builder samples (never on reload). */
 export function ensureTemplateStrategies(
   strategies: SavedStrategy[],
 ): SavedStrategy[] {

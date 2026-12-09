@@ -994,6 +994,12 @@ html[data-theme='dark'] .indicator-chip-value {
   min-width: 0;
 }
 
+.strategy-empty-hint {
+  margin: 8px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
 .strategy-list-filters {
   display: flex;
   flex-wrap: wrap;

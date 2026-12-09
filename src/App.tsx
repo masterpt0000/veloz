@@ -77,7 +77,12 @@ import {
 } from './strategy/strategyExport'
 import type { RciDcaParams } from './strategy/rciDcaEngine'
 import {
+  findBotsLinkedToStrategyNames,
+  type LiveBot,
+} from './data/liveApi'
+import {
   addStrategy,
+  clearStrategies,
   createStrategy,
   deleteStrategy,
   duplicateStrategy,
@@ -97,7 +102,6 @@ import {
   updateActiveSimpleConfig,
   type StrategyLibrary,
 } from './strategy/strategyStore'
-import { STRATEGY_TEMPLATES } from './strategy/strategyTemplates'
 import {
   getPreset,
   layoutPresetCss,
@@ -326,10 +330,11 @@ export default function App() {
   }
 
   const symbol = chartSymbols.find((s) => s.id === symbolId) ?? chartSymbols[0]
-  const code = active.code
-  const mode = active.mode
-  const simpleConfig = active.simpleConfig
-  const builderSpec = active.builderSpec ?? defaultBuilderSpec(active.name)
+  const code = active?.code ?? ''
+  const mode = active?.mode ?? 'advanced'
+  const simpleConfig = active?.simpleConfig
+  const builderSpec =
+    active?.builderSpec ?? defaultBuilderSpec(active?.name ?? 'Nova estratégia')
 
   function handleLayoutPreset(id: LayoutPresetId) {
     setLayoutPresetId(id)
@@ -434,6 +439,7 @@ export default function App() {
 
   function handleDuplicate() {
     const current = getActive(library)
+    if (!current) return
     const name = window.prompt(
       'Nome da cópia:',
       `Cópia de ${current.name}`,
@@ -476,28 +482,68 @@ export default function App() {
 
   function handleRename() {
     const current = getActive(library)
+    if (!current) return
     const name = window.prompt('Novo nome:', current.name)
     if (name == null || !name.trim()) return
     setLibrary((lib) => renameStrategy(lib, current.id, name))
   }
 
-  function handleDelete() {
-    if (library.strategies.length <= 1) return
+  function formatBotWarning(bots: LiveBot[]): string {
+    if (!bots.length) return ''
+    const lines = bots.slice(0, 8).map((b) => {
+      const label = b.strategy_name || b.name || b.id
+      const state = b.enabled ? 'activo' : 'parado'
+      return `· ${label} (${b.symbol} ${b.timeframe}, ${b.mode}, ${state})`
+    })
+    const more =
+      bots.length > 8 ? `\n· …e mais ${bots.length - 8}` : ''
+    return (
+      `\n\nAtenção: ${bots.length} bot(s) live/dry-run associados a esta(s) estratégia(s):\n` +
+      `${lines.join('\n')}${more}\n` +
+      `Os bots continuam a correr com os parâmetros já guardados no servidor — não são apagados. Confirma mesmo assim?`
+    )
+  }
+
+  async function handleDelete() {
     const current = getActive(library)
-    const ok = window.confirm(`Eliminar «${current.name}»? Esta ação não se desfaz.`)
+    if (!current) return
+    const linked = await findBotsLinkedToStrategyNames([current.name])
+    const ok = window.confirm(
+      `Eliminar «${current.name}»? Esta ação não se desfaz.` +
+        formatBotWarning(linked),
+    )
     if (!ok) return
     setLibrary((lib) => deleteStrategy(lib, current.id))
-    setResult(null)
-    setError(null)
-    setIndicatorVisibility({})
+    clearChartRun()
+    setStatusToast(
+      library.strategies.length <= 1
+        ? 'Biblioteca vazia — cria uma com Nova'
+        : `Eliminada: ${current.name}`,
+    )
+  }
+
+  async function handleDeleteAll() {
+    if (library.strategies.length <= 1) return
+    const names = library.strategies.map((s) => s.name)
+    const linked = await findBotsLinkedToStrategyNames(names)
+    const ok = window.confirm(
+      `Eliminar TODAS as ${library.strategies.length} estratégias? Esta ação não se desfaz.` +
+        formatBotWarning(linked),
+    )
+    if (!ok) return
+    setLibrary(clearStrategies())
+    clearChartRun()
+    setStatusToast('Biblioteca vazia — cria uma com Nova')
   }
 
   function handleExport() {
+    if (!active) return
     downloadStrategyJson(active)
     setStatusToast('Estratégia exportada (.json)')
   }
 
   async function handleCopyExport() {
+    if (!active) return
     try {
       await copyStrategyJson(active)
       setStatusToast('JSON copiado para a área de transferência')
@@ -519,17 +565,6 @@ export default function App() {
     }
   }
 
-  function handleAddTemplate(templateId: string) {
-    const meta = STRATEGY_TEMPLATES.find((t) => t.id === templateId)
-    if (!meta) return
-    const created = meta.build()
-    setLibrary((lib) => addStrategy(lib, created))
-    setResult(null)
-    setError(null)
-    setIndicatorVisibility({})
-    setStatusToast(`Modelo adicionado: ${created.name}`)
-  }
-
   function openSavedRun(run: SavedRun) {
     setResult(savedRunToResult(run))
     setError(null)
@@ -545,6 +580,8 @@ export default function App() {
   }
 
   async function handleRun() {
+    const strategy = active
+    if (!strategy) return
     if (runningRef.current) return
     runningRef.current = true
     const gen = ++runGenRef.current
@@ -552,15 +589,15 @@ export default function App() {
     setResult(null)
     setError(null)
     try {
-      const runCode = resolveRunCode(active)
+      const runCode = resolveRunCode(strategy)
       const builtinParams =
-        active.engine === 'rci_dca'
-          ? active.rciDcaParams
-          : active.engine === 'builder'
-            ? (active.builderSpec ?? builderSpec)
+        strategy.engine === 'rci_dca'
+          ? strategy.rciDcaParams
+          : strategy.engine === 'builder'
+            ? (strategy.builderSpec ?? builderSpec)
             : undefined
       const next = await runBacktest(runCode, bars, INITIAL_CAPITAL, {
-        builtin: active.engine,
+        builtin: strategy.engine,
         builtinParams: builtinParams as Record<string, unknown> | undefined,
         chartTimeframe: timeframe,
       })
@@ -575,8 +612,8 @@ export default function App() {
           symbolLabel: symbol.label,
           timeframe,
           barCount: bars.length,
-          strategyId: active.id,
-          strategyName: active.name,
+          strategyId: strategy.id,
+          strategyName: strategy.name,
           initialCapital: INITIAL_CAPITAL,
         }),
       )
@@ -654,7 +691,6 @@ export default function App() {
     onExport: handleExport,
     onCopyExport: handleCopyExport,
     onImportJson: handleImportJson,
-    onAddTemplate: handleAddTemplate,
   }
 
   const libraryHandlers = {
@@ -663,8 +699,9 @@ export default function App() {
     onTagsChange: handleTagsChange,
   }
 
-  const isBuiltinRci = active.engine === 'rci_dca'
-  const isBuilder = active.engine === 'builder'
+  const isBuiltinRci = active?.engine === 'rci_dca'
+  const isBuilder = active?.engine === 'builder'
+  const hasStrategies = library.strategies.length > 0
 
   const barsTimeIndex = useMemo(() => {
     const m = new Map<number, number>()
@@ -808,13 +845,19 @@ export default function App() {
               onSelect={handleSelect}
               onCreate={handleCreate}
               onRename={handleRename}
-              onDelete={handleDelete}
+              onDelete={() => void handleDelete()}
+              onDeleteAll={() => void handleDeleteAll()}
               onRun={() => undefined}
               {...shareHandlers}
               {...libraryHandlers}
             />
           </div>
-          {isBuiltinRci ? (
+          {!hasStrategies || !active ? (
+            <p className="strategy-empty-hint muted">
+              Sem estratégias. Usa <strong>Nova</strong> para criar uma, ou
+              importa JSON em Partilhar.
+            </p>
+          ) : isBuiltinRci ? (
             <RciDcaPanel
               params={active.rciDcaParams}
               onChange={handleRciParamsChange}
@@ -826,7 +869,7 @@ export default function App() {
               chartTimeframe={timeframe}
               onChange={handleBuilderSpecChange}
             />
-          ) : mode === 'simple' ? (
+          ) : mode === 'simple' && simpleConfig ? (
             <SimpleStrategyForm
               key={`${library.activeId}-simple`}
               config={simpleConfig}
@@ -1030,7 +1073,8 @@ export default function App() {
                 onSelect={handleSelect}
                 onCreate={handleCreate}
                 onRename={handleRename}
-                onDelete={handleDelete}
+                onDelete={() => void handleDelete()}
+                onDeleteAll={() => void handleDeleteAll()}
                 onRun={handleRun}
                 onOpenBuilder={openBuilderTab}
                 onToggleHistory={() => setHistoryOpen((v) => !v)}
@@ -1040,7 +1084,12 @@ export default function App() {
               />
             </div>
           </div>
-          {(isBuilder || isBuiltinRci) && (
+          {!hasStrategies && (
+            <p className="strategy-empty-hint muted">
+              Sem estratégias. Usa <strong>Nova</strong> para criar uma.
+            </p>
+          )}
+          {hasStrategies && (isBuilder || isBuiltinRci) && (
             <div className="chart-params-bar">
               <button
                 type="button"
@@ -1050,7 +1099,7 @@ export default function App() {
               >
                 {chartParamsOpen ? 'Ocultar parâmetros' : 'Parâmetros'}
               </button>
-              {chartParamsOpen && (
+              {chartParamsOpen && active && (
                 <div className="chart-params-panel">
                   {isBuiltinRci ? (
                     <RciDcaPanel
@@ -1106,7 +1155,7 @@ export default function App() {
         </section>
 
         <div className="results-column">
-          {isBuilder && (
+          {hasStrategies && isBuilder && (
             <>
               <ConditionDebugPanel
                 report={conditionDebug}
@@ -1121,51 +1170,55 @@ export default function App() {
               />
             </>
           )}
-          <MultiScanPanel
-            symbols={chartSymbols}
-            barCount={barCount}
-            initialCapital={INITIAL_CAPITAL}
-            resolveRun={() => {
-              const runCode = resolveRunCode(active)
-              const builtinParams =
-                active.engine === 'rci_dca'
-                  ? active.rciDcaParams
-                  : active.engine === 'builder'
-                    ? (active.builderSpec ?? builderSpec)
-                    : undefined
-              return {
-                code: runCode,
-                builtin: active.engine,
-                builtinParams: builtinParams as
-                  | Record<string, unknown>
-                  | undefined,
-              }
-            }}
-            onOpenCell={(nextSymbolId, nextTf) => {
-              setSymbolId(nextSymbolId)
-              setTimeframe(nextTf)
-              setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
-            }}
-          />
-          <LiveTradePanel
-            symbolId={symbol.id}
-            timeframe={timeframe}
-            resolveRun={() => {
-              const builtinParams =
-                active.engine === 'rci_dca'
-                  ? active.rciDcaParams
-                  : active.engine === 'builder'
-                    ? (active.builderSpec ?? builderSpec)
-                    : undefined
-              return {
-                engine: active.engine,
-                builtinParams: builtinParams as
-                  | Record<string, unknown>
-                  | undefined,
-                strategyName: active.name,
-              }
-            }}
-          />
+          {hasStrategies && active && (
+            <MultiScanPanel
+              symbols={chartSymbols}
+              barCount={barCount}
+              initialCapital={INITIAL_CAPITAL}
+              resolveRun={() => {
+                const runCode = resolveRunCode(active)
+                const builtinParams =
+                  active.engine === 'rci_dca'
+                    ? active.rciDcaParams
+                    : active.engine === 'builder'
+                      ? (active.builderSpec ?? builderSpec)
+                      : undefined
+                return {
+                  code: runCode,
+                  builtin: active.engine,
+                  builtinParams: builtinParams as
+                    | Record<string, unknown>
+                    | undefined,
+                }
+              }}
+              onOpenCell={(nextSymbolId, nextTf) => {
+                setSymbolId(nextSymbolId)
+                setTimeframe(nextTf)
+                setStatusToast(`Aberto: ${nextSymbolId} · ${nextTf}`)
+              }}
+            />
+          )}
+          {hasStrategies && active && (
+            <LiveTradePanel
+              symbolId={symbol.id}
+              timeframe={timeframe}
+              resolveRun={() => {
+                const builtinParams =
+                  active.engine === 'rci_dca'
+                    ? active.rciDcaParams
+                    : active.engine === 'builder'
+                      ? (active.builderSpec ?? builderSpec)
+                      : undefined
+                return {
+                  engine: active.engine,
+                  builtinParams: builtinParams as
+                    | Record<string, unknown>
+                    | undefined,
+                  strategyName: active.name,
+                }
+              }}
+            />
+          )}
           <ResultsPanel
             result={result}
             error={error}
@@ -1173,7 +1226,7 @@ export default function App() {
             initialCapital={INITIAL_CAPITAL}
             theme={theme}
             exportMeta={{
-              strategyName: active.name,
+              strategyName: active?.name ?? '—',
               symbolLabel: symbol.label,
               timeframe,
             }}
