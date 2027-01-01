@@ -7,6 +7,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
+import httpx
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,13 +18,15 @@ from .daily_sync import run_daily_sync
 from .db import (
     TIMEFRAME_INTERVALS,
     close_pool,
+    delete_symbol_market,
     ensure_schema,
     get_latest_sync_run,
     list_symbol_coverage,
     query_candles,
     wait_for_db,
 )
-from .ingest import ingest_loop
+from .exchange import list_futures_symbols
+from .ingest import DOWNLOAD_MARKET, ingest_loop
 from .jobs import enqueue_backfill, get_job, list_jobs
 
 logging.basicConfig(
@@ -58,10 +61,12 @@ class HealthResponse(BaseModel):
     symbols: list[str]
     dbSymbols: list[str] = Field(default_factory=list)
     market: str
+    downloadMarket: str = DOWNLOAD_MARKET
 
 
 class SymbolCoverage(BaseModel):
     symbol: str
+    market: str = "spot"
     minTs: str | None = None
     maxTs: str | None = None
     minTime: int | None = None
@@ -71,6 +76,17 @@ class SymbolCoverage(BaseModel):
 
 class SymbolsResponse(BaseModel):
     symbols: list[SymbolCoverage]
+
+
+class ExchangeSymbolsResponse(BaseModel):
+    market: str
+    symbols: list[str]
+
+
+class DeleteSymbolResponse(BaseModel):
+    symbol: str
+    market: str
+    deletedBars: int
 
 
 class BackfillRequest(BaseModel):
@@ -195,7 +211,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Accept", "Content-Type", "X-API-Key"],
 )
 
@@ -216,7 +232,7 @@ def health() -> HealthResponse:
     try:
         wait_for_db(retries=1, delay_s=0.1)
         coverage = list_symbol_coverage()
-        db_symbols = [c["symbol"] for c in coverage]
+        db_symbols = sorted({c["symbol"] for c in coverage})
     except Exception as exc:  # noqa: BLE001
         db_status = f"error: {exc}"
     return HealthResponse(
@@ -225,6 +241,7 @@ def health() -> HealthResponse:
         symbols=settings.symbols,
         dbSymbols=db_symbols,
         market=settings.binance_market,
+        downloadMarket=DOWNLOAD_MARKET,
     )
 
 
@@ -235,6 +252,7 @@ def _candles_handler(
     to: int | None,
     before: int | None,
     limit: int,
+    market: str | None = None,
 ) -> CandlesResponse:
     if timeframe not in TIMEFRAME_INTERVALS:
         raise HTTPException(status_code=400, detail=f"unsupported timeframe: {timeframe}")
@@ -253,6 +271,7 @@ def _candles_handler(
         to_ts=to,
         before_ts=before,
         limit=fetch_limit,
+        market=market,
     )
     has_more = len(rows) > hard_limit
     if has_more:
@@ -285,8 +304,14 @@ def get_candles(
     to: Annotated[int | None, Query()] = None,
     before: Annotated[int | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=50_000)] = 5_000,
+    market: Annotated[str | None, Query()] = None,
 ) -> CandlesResponse:
-    return _candles_handler(symbol, timeframe, from_, to, before, limit)
+    cleaned_market = market.strip().lower() if market else None
+    if cleaned_market is not None and cleaned_market not in ("spot", "futures"):
+        raise HTTPException(status_code=400, detail="market must be spot or futures")
+    return _candles_handler(
+        symbol, timeframe, from_, to, before, limit, market=cleaned_market
+    )
 
 
 @app.get("/symbols", response_model=SymbolsResponse)
@@ -296,6 +321,48 @@ def get_symbols(
 ) -> SymbolsResponse:
     rows = list_symbol_coverage()
     return SymbolsResponse(symbols=[SymbolCoverage(**r) for r in rows])
+
+
+@app.get("/exchange-symbols", response_model=ExchangeSymbolsResponse)
+@app.get("/v1/exchange-symbols", response_model=ExchangeSymbolsResponse)
+async def get_exchange_symbols(
+    _: Annotated[None, Depends(require_api_key)],
+) -> ExchangeSymbolsResponse:
+    """USD-M perpetual symbols currently trading on Binance (USDT and USDC)."""
+    try:
+        symbols = await list_futures_symbols()
+    except Exception as exc:  # noqa: BLE001
+        log.exception("failed to list Binance futures symbols")
+        raise HTTPException(
+            status_code=503,
+            detail=f"could not list Binance futures symbols: {exc}",
+        ) from exc
+    return ExchangeSymbolsResponse(market=DOWNLOAD_MARKET, symbols=symbols)
+
+
+_ALLOWED_MARKETS = frozenset({"spot", "futures"})
+
+
+@app.delete("/symbols/{symbol}", response_model=DeleteSymbolResponse)
+@app.delete("/v1/symbols/{symbol}", response_model=DeleteSymbolResponse)
+def delete_symbol(
+    symbol: str,
+    _: Annotated[None, Depends(require_api_key)],
+    market: Annotated[str, Query(min_length=1, max_length=16)],
+) -> DeleteSymbolResponse:
+    """Delete stored candles for one symbol in one market. Requires X-API-Key."""
+    cleaned = symbol.strip().upper()
+    cleaned_market = market.strip().lower()
+    if not (2 <= len(cleaned) <= 32) or any(ch in cleaned for ch in "/?#"):
+        raise HTTPException(status_code=400, detail="invalid symbol")
+    if cleaned_market not in _ALLOWED_MARKETS:
+        raise HTTPException(status_code=400, detail="market must be spot or futures")
+    deleted = delete_symbol_market(cleaned, cleaned_market)
+    if deleted <= 0:
+        raise HTTPException(status_code=404, detail="symbol/market not found in DB")
+    return DeleteSymbolResponse(
+        symbol=cleaned, market=cleaned_market, deletedBars=deleted
+    )
 
 
 @app.post("/backfill", response_model=BackfillJobResponse)
@@ -312,6 +379,12 @@ async def post_backfill(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        log.exception("backfill could not list futures symbols")
+        raise HTTPException(
+            status_code=503,
+            detail=f"could not validate futures symbols: {exc}",
+        ) from exc
     return _job_to_response(job)
 
 

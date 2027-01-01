@@ -9,7 +9,7 @@ npm run dev
 
 Open `http://127.0.0.1:5173`. Edit the strategy, click **Executar backtest**.
 
-No painel **Dados BD** podes escolher símbolos Binance e o intervalo a descarregar para a Timescale; o gráfico continua a pedir só janelas via `GET /candles`. A chave da API introduz-se aí (fica só na sessão do browser).
+No painel **Dados BD** escolhes moedas **USD-M futures** (perpétuos USDT/USDC) numa lista e o intervalo a descarregar para a Timescale; também podes apagar uma moeda já guardada (com confirmação). O gráfico continua a pedir só janelas via `GET /candles`. A chave da API introduz-se aí (fica só na sessão do browser).
 
 ### Market regimes
 
@@ -31,7 +31,7 @@ Quoted or bare labels work (`high` as a vol label is allowed after `==`). Autoco
 
 ## Candle store + API (TimescaleDB)
 
-1-minute OHLCV is the source of truth. Higher timeframes (`5m`, `15m`, `1h`, `4h`, `1D`) are aggregated on read. Data is ingested from **Binance** public klines (spot by default).
+1-minute OHLCV is the source of truth. Higher timeframes (`5m`, `15m`, `1h`, `4h`, `1D`) are aggregated on read. **Dados BD / `POST /backfill` always download Binance USD-M futures klines**, even if `BINANCE_MARKET=spot`.
 
 ### Stack
 
@@ -87,8 +87,8 @@ docker compose down -v # wipe DB
 | `CORS_ORIGINS` | localhost + `https://veloz.apps.grok.bot` | Explicit allow-list (comma-separated). `*` rejected. |
 | `MAX_BACKFILL_SYMBOLS` | `10` | Max symbols per `POST /backfill` |
 | `MAX_BACKFILL_DAYS` | `366` | Max `from`→`to` span for backfill |
-| `BINANCE_MARKET` | `spot` | `spot` or `futures` (USDT-M) |
-| `BINANCE_REST_URL` | _(market default)_ | Override klines URL (spot default: `data-api.binance.vision`) |
+| `BINANCE_MARKET` | `spot` | Legacy ingest default. Site downloads and `/backfill` ignore this and use USD-M futures. |
+| `BINANCE_REST_URL` | _(market default)_ | Override for leftover **spot** klines only. Futures downloads always use `fapi.binance.com`. |
 | `BINANCE_SYMBOLS` | `BTCUSDT,ETHUSDT,SOLUSDT` | Symbols for the **startup** ingest poller |
 | `INGEST_BACKFILL_DAYS` | `7` | Default depth when `from` is omitted on backfill / initial poller |
 | `INGEST_POLL_SECONDS` | `30` | Incremental poll interval (poller only) |
@@ -110,8 +110,10 @@ If the API URL is unreachable or the request fails, Veloz keeps using the in-bro
 GET  /candles?symbol=BTCUSDT&timeframe=1h&from=&to=&before=&limit=
 GET  /v1/candles          # same (chart path — keep this fast)
 GET  /health              # open (no API key)
-GET  /symbols             # symbols in DB + min/max ts + bar count
-POST /backfill            # { "symbols": ["BTCUSDT"], "from": "ISO", "to": "ISO" }
+GET  /symbols             # symbols in DB + market + min/max ts + bar count
+GET  /exchange-symbols    # Binance USD-M perpetual USDT/USDC symbols currently trading
+DELETE /symbols/{symbol}?market=futures|spot  # delete stored candles for that symbol+market
+POST /backfill            # { "symbols": ["BTCUSDT"], "from": "ISO", "to": "ISO" } — always USD-M futures
 GET  /backfill/{job_id}   # poll queued|running|done|error (+ progressPct)
 GET  /backfill            # recent jobs
 POST /daily-sync          # fill yesterday (UTC) for every symbol already in DB
@@ -140,7 +142,7 @@ curl -s -X POST http://127.0.0.1:8080/backfill \
 
 ### Daily sync (cron on Ubuntu / m4st3r)
 
-After `docker compose up`, schedule a job that fills **yesterday’s UTC day** of 1m candles for **every symbol that already has rows** in `candles_1m` (gap-friendly upsert).
+After `docker compose up`, schedule a job that fills **yesterday’s UTC day** of 1m candles for **every futures symbol that already has rows** in `candles_1m` (gap-friendly upsert). Leftover spot rows are not gap-filled.
 
 **Preferred (container CLI):**
 
@@ -171,7 +173,9 @@ Add (runs daily at 01:15 local time):
 15 1 * * * curl -fsS -X POST -H "X-API-Key: $CANDLES_API_KEY" http://127.0.0.1:8080/daily-sync >> /var/log/veloz-daily-sync.log 2>&1
 ```
 
-New symbols are **not** picked up by the daily job until they have at least one bar (use the Veloz **Dados BD** panel or `POST /backfill` once).
+New symbols are **not** picked up by the daily job until they have at least one **futures** bar (use the Veloz **Dados BD** panel or `POST /backfill` once).
+
+**After merging this change on the candle host:** rebuild/redeploy `candles-api` (`docker compose up -d --build candles-api`). The API applies migration `004_candles_market.sql` on startup (existing rows marked `spot`). Changing `BINANCE_MARKET` is optional — downloads no longer follow that default. Republish the Veloz frontend so Dados BD gets the futures select and delete button. Postgres stays on localhost; API key and CORS allow-list stay required.
 
 ### Point Veloz at the API on m4st3r
 

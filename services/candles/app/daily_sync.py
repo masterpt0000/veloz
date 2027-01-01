@@ -1,5 +1,5 @@
 """
-Cron-friendly daily sync: fill yesterday's 1m Binance candles for every symbol in DB.
+Cron-friendly daily sync: fill yesterday's 1m USD-M futures candles for every futures symbol in DB.
 
 Usage (on host or inside candles-api container):
 
@@ -25,10 +25,10 @@ from .db import (
     close_pool,
     ensure_schema,
     insert_sync_run,
-    list_db_symbols,
+    list_db_symbol_markets,
     wait_for_db,
 )
-from .ingest import daily_sync_symbol
+from .ingest import DOWNLOAD_MARKET, daily_sync_symbol
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,9 +41,13 @@ async def run_daily_sync(*, record: bool = True) -> dict[str, int | str]:
     wait_for_db()
     ensure_schema()
     started = datetime.now(timezone.utc)
-    symbols = list_db_symbols()
-    if not symbols:
-        log.warning("no symbols in DB — nothing to sync")
+    pairs = [
+        (symbol, market)
+        for symbol, market in list_db_symbol_markets()
+        if market == DOWNLOAD_MARKET
+    ]
+    if not pairs:
+        log.warning("no futures symbols in DB — nothing to sync")
         summary: dict[str, int | str] = {"symbols": 0, "bars": 0}
         if record:
             insert_sync_run(
@@ -57,18 +61,18 @@ async def run_daily_sync(*, record: bool = True) -> dict[str, int | str]:
     results: dict[str, int | str] = {}
     total = 0
     async with httpx.AsyncClient(headers={"User-Agent": "veloz-candles/1.0"}) as client:
-        for symbol in symbols:
+        for symbol, market in pairs:
             try:
-                n = await daily_sync_symbol(client, symbol)
+                n = await daily_sync_symbol(client, symbol, market=market)
                 results[symbol] = n
                 total += n
-                log.info("daily_sync %s: %s bars", symbol, n)
+                log.info("daily_sync %s market=%s: %s bars", symbol, market, n)
             except Exception as exc:  # noqa: BLE001
                 log.exception("daily_sync failed for %s", symbol)
                 results[symbol] = f"error: {exc}"
 
     results["_total_bars"] = total
-    results["_symbol_count"] = len(symbols)
+    results["_symbol_count"] = len(pairs)
 
     failed = [
         k

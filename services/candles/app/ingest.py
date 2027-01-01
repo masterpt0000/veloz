@@ -9,7 +9,13 @@ from datetime import datetime, timedelta, timezone
 import httpx
 
 from .config import settings
-from .db import latest_ts, upsert_candles
+from .db import (
+    CandleRow,
+    delete_other_markets,
+    latest_ts,
+    list_db_symbol_markets,
+    upsert_candles,
+)
 
 log = logging.getLogger("candles.ingest")
 
@@ -17,22 +23,38 @@ log = logging.getLogger("candles.ingest")
 # than api.binance.com (which often returns HTTP 451).
 SPOT_URL = "https://data-api.binance.vision/api/v3/klines"
 FUTURES_URL = "https://fapi.binance.com/fapi/v1/klines"
+FUTURES_URL_FALLBACK = "https://www.binance.com/fapi/v1/klines"
 KLINE_LIMIT = 1000
 SOURCE = "binance"
+# Site downloads and ongoing fills after this change are USD-M futures.
+DOWNLOAD_MARKET = "futures"
 
 
-def _base_url() -> str:
+def klines_urls(market: str) -> list[str]:
+    """Klines endpoints for a stored/download market.
+
+    Futures always uses USD-M hosts, even when BINANCE_MARKET=spot or
+    BINANCE_REST_URL still points at a spot host.
+    """
+    if market.lower() == "futures":
+        return [FUTURES_URL, FUTURES_URL_FALLBACK]
     override = settings.binance_rest_url.strip()
     if override:
-        return override.rstrip("/")
-    return FUTURES_URL if settings.binance_market.lower() == "futures" else SPOT_URL
+        return [override.rstrip("/")]
+    return [SPOT_URL]
+
+
+def klines_url(market: str) -> str:
+    return klines_urls(market)[0]
 
 
 def _ms(dt: datetime) -> int:
     return int(dt.timestamp() * 1000)
 
 
-def _parse_kline(symbol: str, k: list) -> tuple[str, datetime, float, float, float, float, float, str]:
+def _parse_kline(
+    symbol: str, k: list, market: str
+) -> CandleRow:
     # [ openTime, o, h, l, c, volume, closeTime, ... ]
     ts = datetime.fromtimestamp(int(k[0]) / 1000, tz=timezone.utc)
     return (
@@ -44,6 +66,7 @@ def _parse_kline(symbol: str, k: list) -> tuple[str, datetime, float, float, flo
         float(k[4]),
         float(k[5]),
         SOURCE,
+        market,
     )
 
 
@@ -52,6 +75,8 @@ async def fetch_klines(
     symbol: str,
     start_ms: int,
     end_ms: int | None = None,
+    *,
+    market: str = DOWNLOAD_MARKET,
 ) -> list:
     params: dict[str, str | int] = {
         "symbol": symbol,
@@ -61,9 +86,25 @@ async def fetch_klines(
     }
     if end_ms is not None:
         params["endTime"] = end_ms
-    r = await client.get(_base_url(), params=params, timeout=30.0)
-    r.raise_for_status()
-    return r.json()
+    last_error: Exception | None = None
+    for url in klines_urls(market):
+        try:
+            r = await client.get(url, params=params, timeout=30.0)
+            if r.status_code in (451, 403) and url != klines_urls(market)[-1]:
+                last_error = httpx.HTTPStatusError(
+                    f"{url} returned HTTP {r.status_code}",
+                    request=r.request,
+                    response=r,
+                )
+                continue
+            r.raise_for_status()
+            return r.json()
+        except httpx.HTTPError as exc:
+            last_error = exc
+            if url == klines_urls(market)[-1]:
+                raise
+            log.warning("klines failed via %s: %s", url, exc)
+    raise last_error or RuntimeError("klines request failed")
 
 
 async def backfill_symbol_range(
@@ -71,8 +112,20 @@ async def backfill_symbol_range(
     symbol: str,
     start: datetime,
     end: datetime,
+    *,
+    market: str = DOWNLOAD_MARKET,
 ) -> int:
     """Fetch 1m klines for [start, end) and upsert. end is exclusive-ish (open times < end)."""
+    market = market.lower()
+    if market == DOWNLOAD_MARKET:
+        removed = delete_other_markets(symbol, DOWNLOAD_MARKET)
+        if removed:
+            log.info(
+                "replaced %s non-futures bars for %s before futures download",
+                removed,
+                symbol,
+            )
+
     if start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
     if end.tzinfo is None:
@@ -87,12 +140,14 @@ async def backfill_symbol_range(
     cursor = start
 
     while cursor < end:
-        batch = await fetch_klines(client, symbol, _ms(cursor), _ms(end))
+        batch = await fetch_klines(
+            client, symbol, _ms(cursor), _ms(end), market=market
+        )
         if not batch:
             break
-        rows = [_parse_kline(symbol, k) for k in batch]
+        rows = [_parse_kline(symbol, k, market) for k in batch]
         # Keep only bars whose open is in [start, end) and fully closed
-        filtered: list[tuple[str, datetime, float, float, float, float, float, str]] = []
+        filtered: list[CandleRow] = []
         for row in rows:
             ts = row[1]
             if ts < start:
@@ -126,8 +181,9 @@ async def backfill_symbol_range(
         await asyncio.sleep(0.15)
 
     log.info(
-        "backfill %s: upserted ~%s bars (%s → %s)",
+        "backfill %s market=%s: upserted ~%s bars (%s → %s)",
         symbol,
+        market,
         total,
         start.isoformat(),
         end.isoformat(),
@@ -135,58 +191,84 @@ async def backfill_symbol_range(
     return total
 
 
-async def backfill_symbol(client: httpx.AsyncClient, symbol: str, days: int) -> int:
+async def backfill_symbol(
+    client: httpx.AsyncClient,
+    symbol: str,
+    days: int,
+    *,
+    market: str = DOWNLOAD_MARKET,
+) -> int:
     """Incremental-friendly backfill: from last DB bar (or N days ago) until now."""
     now = datetime.now(timezone.utc)
-    existing = latest_ts(symbol)
+    existing = latest_ts(symbol, market=market)
     if existing is not None:
         start = existing - timedelta(minutes=1)  # refresh last closed bar
     else:
         start = now - timedelta(days=days)
-    return await backfill_symbol_range(client, symbol, start, now)
+    return await backfill_symbol_range(client, symbol, start, now, market=market)
 
 
-async def daily_sync_symbol(client: httpx.AsyncClient, symbol: str) -> int:
+async def daily_sync_symbol(
+    client: httpx.AsyncClient,
+    symbol: str,
+    *,
+    market: str = DOWNLOAD_MARKET,
+) -> int:
     """Fill previous UTC calendar day's 1m candles for one symbol."""
     now = datetime.now(timezone.utc)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = today - timedelta(days=1)
-    return await backfill_symbol_range(client, symbol, yesterday, today)
+    return await backfill_symbol_range(
+        client, symbol, yesterday, today, market=market
+    )
+
+
+def _ingest_targets() -> list[tuple[str, str]]:
+    """Refresh futures series already in DB. Seed defaults only when DB is empty.
+
+    Deleted coins stay deleted: the poller does not re-add BINANCE_SYMBOLS
+    unless the table has no rows at all.
+    """
+    existing = list_db_symbol_markets()
+    futures = [(sym, DOWNLOAD_MARKET) for sym, market in existing if market == DOWNLOAD_MARKET]
+    if futures:
+        return futures
+    if existing:
+        # Leftover spot-only DB: do not download more spot. Wait for a site futures download.
+        return []
+    return [(sym, DOWNLOAD_MARKET) for sym in settings.symbols]
 
 
 async def ingest_loop(stop: asyncio.Event) -> None:
-    symbols = settings.symbols
     days = max(1, settings.ingest_backfill_days)
     poll = max(5, settings.ingest_poll_seconds)
     log.info(
-        "ingest start market=%s symbols=%s backfill_days=%s poll=%ss",
+        "ingest start download_market=%s env_binance_market=%s backfill_days=%s poll=%ss",
+        DOWNLOAD_MARKET,
         settings.binance_market,
-        symbols,
         days,
         poll,
     )
 
     async with httpx.AsyncClient(headers={"User-Agent": "veloz-candles/1.0"}) as client:
-        # Initial backfill
-        for symbol in symbols:
+        for symbol, market in _ingest_targets():
             if stop.is_set():
                 return
             try:
-                await backfill_symbol(client, symbol, days)
+                await backfill_symbol(client, symbol, days, market=market)
             except Exception:
                 log.exception("backfill failed for %s", symbol)
 
-        # Incremental poll
         while not stop.is_set():
             try:
                 await asyncio.wait_for(stop.wait(), timeout=poll)
                 break
             except asyncio.TimeoutError:
                 pass
-            for symbol in symbols:
+            for symbol, market in _ingest_targets():
                 if stop.is_set():
                     return
                 try:
-                    await backfill_symbol(client, symbol, days=1)
+                    await backfill_symbol(client, symbol, days=1, market=market)
                 except Exception:
                     log.exception("incremental ingest failed for %s", symbol)

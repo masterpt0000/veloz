@@ -2929,6 +2929,7 @@ html[data-theme='dark'] .toolbar-menu-panel {
 }
 
 .custom-symbol-row input,
+.custom-symbol-row select,
 .date-fields input[type='date'] {
   flex: 1;
   min-width: 0;
@@ -2941,9 +2942,15 @@ html[data-theme='dark'] .toolbar-menu-panel {
 }
 
 .custom-symbol-row input:focus,
+.custom-symbol-row select:focus,
 .date-fields input[type='date']:focus {
   border-color: rgba(15, 118, 110, 0.55);
   box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+.coverage-delete {
+  padding: 2px 8px;
+  font-size: 0.72rem;
 }
 
 .range-modes {

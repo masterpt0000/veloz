@@ -17,7 +17,8 @@ from .db import (
     list_recent_backfill_jobs,
     update_backfill_job,
 )
-from .ingest import backfill_symbol_range
+from .exchange import require_futures_symbols
+from .ingest import DOWNLOAD_MARKET, backfill_symbol_range
 
 log = logging.getLogger("candles.jobs")
 
@@ -47,6 +48,7 @@ async def enqueue_backfill(
     max_syms = settings.max_backfill_symbols
     if len(cleaned) > max_syms:
         raise ValueError(f"at most {max_syms} symbols per backfill request")
+    await require_futures_symbols(cleaned)
 
     from_ts = _parse_iso(from_iso)
     to_ts = _parse_iso(to_iso)
@@ -108,7 +110,9 @@ async def _run_job(
                 progress[sym] = {"status": "running", "bars": 0, "error": None}
                 update_backfill_job(job_id, progress=progress)
                 try:
-                    n = await backfill_symbol_range(client, sym, from_ts, to_ts)
+                    n = await backfill_symbol_range(
+                        client, sym, from_ts, to_ts, market=DOWNLOAD_MARKET
+                    )
                     progress[sym] = {"status": "done", "bars": n, "error": None}
                 except Exception as exc:  # noqa: BLE001
                     log.exception("job %s failed for %s", job_id, sym)
