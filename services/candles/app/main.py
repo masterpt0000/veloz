@@ -414,7 +414,7 @@ def list_backfill_jobs(
 async def post_daily_sync(
     _: Annotated[None, Depends(require_api_key)],
 ) -> DailySyncResponse:
-    """Scheduler-friendly: fill yesterday's 1m gaps for every symbol already in DB."""
+    """Scheduler-friendly: fill yesterday's 1m gaps for every stored series in DB."""
     results = await run_daily_sync()
     failed = any(
         isinstance(v, str) and v.startswith("error:") for v in results.values()
