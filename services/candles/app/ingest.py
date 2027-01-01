@@ -114,10 +114,16 @@ async def backfill_symbol_range(
     end: datetime,
     *,
     market: str = DOWNLOAD_MARKET,
+    replace_other_markets: bool = True,
 ) -> int:
-    """Fetch 1m klines for [start, end) and upsert. end is exclusive-ish (open times < end)."""
+    """Fetch 1m klines for [start, end) and upsert. end is exclusive-ish (open times < end).
+
+    Site downloads (`replace_other_markets=True`) may drop leftover series for
+    the same symbol before writing USD-M futures. Poller and daily sync pass
+    `replace_other_markets=False` so leftover rows stay.
+    """
     market = market.lower()
-    if market == DOWNLOAD_MARKET:
+    if replace_other_markets and market == DOWNLOAD_MARKET:
         removed = delete_other_markets(symbol, DOWNLOAD_MARKET)
         if removed:
             log.info(
@@ -198,14 +204,24 @@ async def backfill_symbol(
     *,
     market: str = DOWNLOAD_MARKET,
 ) -> int:
-    """Incremental-friendly backfill: from last DB bar (or N days ago) until now."""
+    """Incremental-friendly backfill: from last DB bar (or N days ago) until now.
+
+    Used by the poller: refresh the stored series without deleting leftover rows.
+    """
     now = datetime.now(timezone.utc)
     existing = latest_ts(symbol, market=market)
     if existing is not None:
         start = existing - timedelta(minutes=1)  # refresh last closed bar
     else:
         start = now - timedelta(days=days)
-    return await backfill_symbol_range(client, symbol, start, now, market=market)
+    return await backfill_symbol_range(
+        client,
+        symbol,
+        start,
+        now,
+        market=market,
+        replace_other_markets=False,
+    )
 
 
 async def daily_sync_symbol(
@@ -219,23 +235,34 @@ async def daily_sync_symbol(
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     yesterday = today - timedelta(days=1)
     return await backfill_symbol_range(
-        client, symbol, yesterday, today, market=market
+        client,
+        symbol,
+        yesterday,
+        today,
+        market=market,
+        replace_other_markets=False,
     )
 
 
+def stored_refresh_targets() -> list[tuple[str, str]]:
+    """Every stored (symbol, market) series, including leftover spot.
+
+    New site downloads are USD-M futures. The poller and daily sync still
+    refresh whatever is already stored so charts do not go stale, and they
+    do not delete leftover rows.
+    """
+    return list_db_symbol_markets()
+
+
 def _ingest_targets() -> list[tuple[str, str]]:
-    """Refresh futures series already in DB. Seed defaults only when DB is empty.
+    """Refresh stored series. Seed futures defaults only when the DB is empty.
 
     Deleted coins stay deleted: the poller does not re-add BINANCE_SYMBOLS
     unless the table has no rows at all.
     """
-    existing = list_db_symbol_markets()
-    futures = [(sym, DOWNLOAD_MARKET) for sym, market in existing if market == DOWNLOAD_MARKET]
-    if futures:
-        return futures
+    existing = stored_refresh_targets()
     if existing:
-        # Leftover spot-only DB: do not download more spot. Wait for a site futures download.
-        return []
+        return existing
     return [(sym, DOWNLOAD_MARKET) for sym in settings.symbols]
 
 

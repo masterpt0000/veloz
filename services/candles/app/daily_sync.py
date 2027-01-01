@@ -1,5 +1,5 @@
 """
-Cron-friendly daily sync: fill yesterday's 1m USD-M futures candles for every futures symbol in DB.
+Cron-friendly daily sync: fill yesterday's 1m candles for every stored series in DB.
 
 Usage (on host or inside candles-api container):
 
@@ -25,10 +25,9 @@ from .db import (
     close_pool,
     ensure_schema,
     insert_sync_run,
-    list_db_symbol_markets,
     wait_for_db,
 )
-from .ingest import DOWNLOAD_MARKET, daily_sync_symbol
+from .ingest import daily_sync_symbol, stored_refresh_targets
 
 logging.basicConfig(
     level=logging.INFO,
@@ -41,13 +40,9 @@ async def run_daily_sync(*, record: bool = True) -> dict[str, int | str]:
     wait_for_db()
     ensure_schema()
     started = datetime.now(timezone.utc)
-    pairs = [
-        (symbol, market)
-        for symbol, market in list_db_symbol_markets()
-        if market == DOWNLOAD_MARKET
-    ]
+    pairs = stored_refresh_targets()
     if not pairs:
-        log.warning("no futures symbols in DB — nothing to sync")
+        log.warning("no stored symbols in DB — nothing to sync")
         summary: dict[str, int | str] = {"symbols": 0, "bars": 0}
         if record:
             insert_sync_run(

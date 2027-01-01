@@ -31,7 +31,7 @@ Quoted or bare labels work (`high` as a vol label is allowed after `==`). Autoco
 
 ## Candle store + API (TimescaleDB)
 
-1-minute OHLCV is the source of truth. Higher timeframes (`5m`, `15m`, `1h`, `4h`, `1D`) are aggregated on read. **Dados BD / `POST /backfill` always download Binance USD-M futures klines**, even if `BINANCE_MARKET=spot`.
+1-minute OHLCV is the source of truth. Higher timeframes (`5m`, `15m`, `1h`, `4h`, `1D`) are aggregated on read. **Dados BD / `POST /backfill` always download Binance USD-M futures klines**, even if `BINANCE_MARKET=spot`. The poller and daily sync keep refreshing every series already stored, including leftover spot.
 
 ### Stack
 
@@ -88,7 +88,7 @@ docker compose down -v # wipe DB
 | `MAX_BACKFILL_SYMBOLS` | `10` | Max symbols per `POST /backfill` |
 | `MAX_BACKFILL_DAYS` | `366` | Max `from`→`to` span for backfill |
 | `BINANCE_MARKET` | `spot` | Legacy ingest default. Site downloads and `/backfill` ignore this and use USD-M futures. |
-| `BINANCE_REST_URL` | _(market default)_ | Override for leftover **spot** klines only. Futures downloads always use `fapi.binance.com`. |
+| `BINANCE_REST_URL` | _(market default)_ | Override for leftover **spot** refresh only. Futures downloads always use `fapi.binance.com`. |
 | `BINANCE_SYMBOLS` | `BTCUSDT,ETHUSDT,SOLUSDT` | Symbols for the **startup** ingest poller |
 | `INGEST_BACKFILL_DAYS` | `7` | Default depth when `from` is omitted on backfill / initial poller |
 | `INGEST_POLL_SECONDS` | `30` | Incremental poll interval (poller only) |
@@ -142,7 +142,7 @@ curl -s -X POST http://127.0.0.1:8080/backfill \
 
 ### Daily sync (cron on Ubuntu / m4st3r)
 
-After `docker compose up`, schedule a job that fills **yesterday’s UTC day** of 1m candles for **every futures symbol that already has rows** in `candles_1m` (gap-friendly upsert). Leftover spot rows are not gap-filled.
+After `docker compose up`, schedule a job that fills **yesterday’s UTC day** of 1m candles for **every stored series** in `candles_1m` (gap-friendly upsert), including leftover spot rows. Site downloads still write USD-M futures. The poller and daily sync do not delete leftover data.
 
 **Preferred (container CLI):**
 
@@ -173,7 +173,7 @@ Add (runs daily at 01:15 local time):
 15 1 * * * curl -fsS -X POST -H "X-API-Key: $CANDLES_API_KEY" http://127.0.0.1:8080/daily-sync >> /var/log/veloz-daily-sync.log 2>&1
 ```
 
-New symbols are **not** picked up by the daily job until they have at least one **futures** bar (use the Veloz **Dados BD** panel or `POST /backfill` once).
+New symbols are **not** picked up by the daily job until they already have rows in `candles_1m` (use the Veloz **Dados BD** panel or `POST /backfill` once). Leftover spot series already stored keep getting yesterday’s bars.
 
 **After merging this change on the candle host:** rebuild/redeploy `candles-api` (`docker compose up -d --build candles-api`). The API applies migration `004_candles_market.sql` on startup (existing rows marked `spot`). Changing `BINANCE_MARKET` is optional — downloads no longer follow that default. Republish the Veloz frontend so Dados BD gets the futures select and delete button. Postgres stays on localhost; API key and CORS allow-list stay required.
 
