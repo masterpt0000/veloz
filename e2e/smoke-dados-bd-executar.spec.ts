@@ -42,6 +42,7 @@ async function mockCandlesApi(page: Page) {
           symbols: ['BTCUSDT'],
           dbSymbols: ['BTCUSDT'],
           market: 'spot',
+          downloadMarket: 'futures',
         }),
       })
       return
@@ -69,8 +70,21 @@ async function mockCandlesApi(page: Page) {
               minTime: 1_704_067_200,
               maxTime: 1_717_200_000,
               barCount: 200_000,
+              market: 'futures',
             },
           ],
+        }),
+      })
+      return
+    }
+
+    if (path === '/exchange-symbols' || path === '/v1/exchange-symbols') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          market: 'futures',
+          symbols: ['BTCUSDT', 'ETHUSDT', 'ETHUSDC', 'SOLUSDT'],
         }),
       })
       return

@@ -19,11 +19,18 @@ export interface FetchCandlesParams {
 
 export interface SymbolCoverage {
   symbol: string
+  market: string
   minTs: string | null
   maxTs: string | null
   minTime: number | null
   maxTime: number | null
   barCount: number
+}
+
+export interface DeleteSymbolResult {
+  symbol: string
+  market: string
+  deletedBars: number
 }
 
 export interface BackfillSymbolProgress {
@@ -215,9 +222,61 @@ export async function fetchSymbolCoverage(): Promise<SymbolCoverage[] | null> {
       return null
     }
     const data = (await res.json()) as { symbols: SymbolCoverage[] }
-    return Array.isArray(data.symbols) ? data.symbols : null
+    if (!Array.isArray(data.symbols)) return null
+    return data.symbols.map((row) => ({
+      ...row,
+      market: row.market || 'spot',
+    }))
   } catch (err) {
     console.warn('[candlesApi] /symbols failed', err)
+    return null
+  }
+}
+
+export async function fetchExchangeSymbols(): Promise<string[] | null> {
+  if (!API_URL) return null
+  try {
+    const res = await fetch(`${API_URL}/exchange-symbols`, {
+      headers: apiHeaders(),
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!res.ok) {
+      console.warn('[candlesApi] /exchange-symbols', res.status, await res.text())
+      return null
+    }
+    const data = (await res.json()) as { symbols?: unknown }
+    if (!Array.isArray(data.symbols)) return null
+    return data.symbols
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .map((s) => s.trim().toUpperCase())
+  } catch (err) {
+    console.warn('[candlesApi] /exchange-symbols failed', err)
+    return null
+  }
+}
+
+export async function deleteSymbolCandles(
+  symbol: string,
+  market: string,
+): Promise<DeleteSymbolResult | null> {
+  if (!API_URL) return null
+  const qs = new URLSearchParams({ market })
+  try {
+    const res = await fetch(
+      `${API_URL}/symbols/${encodeURIComponent(symbol)}?${qs}`,
+      {
+        method: 'DELETE',
+        headers: apiHeaders(),
+        signal: AbortSignal.timeout(30_000),
+      },
+    )
+    if (!res.ok) {
+      console.warn('[candlesApi] DELETE /symbols', res.status, await res.text())
+      return null
+    }
+    return (await res.json()) as DeleteSymbolResult
+  } catch (err) {
+    console.warn('[candlesApi] DELETE /symbols failed', err)
     return null
   }
 }

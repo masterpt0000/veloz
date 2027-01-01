@@ -79,21 +79,23 @@ def ensure_schema() -> None:
         conn.commit()
 
 
-def upsert_candles(
-    rows: list[tuple[str, datetime, float, float, float, float, float, str]],
-) -> int:
+CandleRow = tuple[str, datetime, float, float, float, float, float, str, str]
+
+
+def upsert_candles(rows: list[CandleRow]) -> int:
     if not rows:
         return 0
     sql = """
-        INSERT INTO candles_1m (symbol, ts, open, high, low, close, volume, source)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO candles_1m (symbol, ts, open, high, low, close, volume, source, market)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (symbol, ts) DO UPDATE SET
           open = EXCLUDED.open,
           high = EXCLUDED.high,
           low = EXCLUDED.low,
           close = EXCLUDED.close,
           volume = EXCLUDED.volume,
-          source = EXCLUDED.source
+          source = EXCLUDED.source,
+          market = EXCLUDED.market
     """
     with connection() as conn:
         with conn.cursor() as cur:
@@ -102,12 +104,14 @@ def upsert_candles(
     return len(rows)
 
 
-def latest_ts(symbol: str) -> datetime | None:
+def latest_ts(symbol: str, market: str | None = None) -> datetime | None:
+    sql = "SELECT max(ts) AS ts FROM candles_1m WHERE symbol = %s"
+    params: list[Any] = [symbol]
+    if market:
+        sql += " AND market = %s"
+        params.append(market)
     with connection() as conn:
-        row = conn.execute(
-            "SELECT max(ts) AS ts FROM candles_1m WHERE symbol = %s",
-            (symbol,),
-        ).fetchone()
+        row = conn.execute(sql, params).fetchone()
     if not row or row["ts"] is None:
         return None
     ts = row["ts"]
@@ -125,15 +129,16 @@ def _as_utc(ts: datetime | None) -> datetime | None:
 
 
 def list_symbol_coverage() -> list[dict[str, Any]]:
-    """Symbols present in DB with min/max ts and bar count."""
+    """Symbols present in DB with market, min/max ts and bar count."""
     sql = """
         SELECT symbol,
+               market,
                min(ts) AS min_ts,
                max(ts) AS max_ts,
                count(*)::bigint AS bar_count
         FROM candles_1m
-        GROUP BY symbol
-        ORDER BY symbol ASC
+        GROUP BY symbol, market
+        ORDER BY symbol ASC, market ASC
     """
     with connection() as conn:
         rows = conn.execute(sql).fetchall()
@@ -144,6 +149,7 @@ def list_symbol_coverage() -> list[dict[str, Any]]:
         out.append(
             {
                 "symbol": r["symbol"],
+                "market": r["market"] or "spot",
                 "minTs": min_ts.isoformat() if min_ts else None,
                 "maxTs": max_ts.isoformat() if max_ts else None,
                 "minTime": int(min_ts.timestamp()) if min_ts else None,
@@ -160,6 +166,67 @@ def list_db_symbols() -> list[str]:
             "SELECT DISTINCT symbol FROM candles_1m ORDER BY symbol ASC"
         ).fetchall()
     return [r["symbol"] for r in rows]
+
+
+def list_db_symbol_markets() -> list[tuple[str, str]]:
+    with connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT symbol, market
+            FROM candles_1m
+            ORDER BY symbol ASC, market ASC
+            """
+        ).fetchall()
+    return [(r["symbol"], r["market"] or "spot") for r in rows]
+
+
+def symbol_has_market(symbol: str, market: str) -> bool:
+    with connection() as conn:
+        row = conn.execute(
+            """
+            SELECT 1
+            FROM candles_1m
+            WHERE symbol = %s AND market = %s
+            LIMIT 1
+            """,
+            (symbol, market),
+        ).fetchone()
+    return row is not None
+
+
+def resolve_query_market(symbol: str, market: str | None) -> str | None:
+    """Prefer futures when the chart does not name a market."""
+    if market:
+        return market
+    if symbol_has_market(symbol, "futures"):
+        return "futures"
+    if symbol_has_market(symbol, "spot"):
+        return "spot"
+    return None
+
+
+def delete_symbol_market(symbol: str, market: str) -> int:
+    """Delete stored candles for one symbol in one market. Returns rows removed."""
+    with connection() as conn:
+        cur = conn.execute(
+            "DELETE FROM candles_1m WHERE symbol = %s AND market = %s",
+            (symbol, market),
+        )
+        deleted = int(cur.rowcount or 0)
+        conn.commit()
+    return deleted
+
+
+def delete_other_markets(symbol: str, keep_market: str) -> int:
+    """Drop candles for this symbol that belong to a different market."""
+    with connection() as conn:
+        cur = conn.execute(
+            "DELETE FROM candles_1m WHERE symbol = %s AND market <> %s",
+            (symbol, keep_market),
+        )
+        deleted = int(cur.rowcount or 0)
+        conn.commit()
+    return deleted
 
 
 def insert_backfill_job(
@@ -336,10 +403,15 @@ def query_candles(
     to_ts: int | None,
     before_ts: int | None,
     limit: int,
+    market: str | None = None,
 ) -> list[dict[str, Any]]:
     interval = TIMEFRAME_INTERVALS[timeframe]
     params: list[Any] = [symbol]
     where = ["symbol = %s"]
+    resolved = resolve_query_market(symbol, market)
+    if resolved:
+        where.append("market = %s")
+        params.append(resolved)
 
     if from_ts is not None:
         where.append("ts >= to_timestamp(%s)")

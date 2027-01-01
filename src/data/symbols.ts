@@ -16,6 +16,7 @@ export function formatSymbolLabel(id: string): string {
   const known = KNOWN_BY_ID.get(id)
   if (known) return known.label
   if (id.endsWith('USDT') && id.length > 4) return `${id.slice(0, -4)}/USDT`
+  if (id.endsWith('USDC') && id.length > 4) return `${id.slice(0, -4)}/USDC`
   if (id.endsWith('USD') && id.length > 3) return `${id.slice(0, -3)}/USD`
   return id
 }
@@ -44,12 +45,22 @@ export function symbolInfoFromId(id: string): SymbolInfo {
  * Empty / failed coverage → fall back to the static SYMBOLS demo list.
  */
 export function chartSymbolsFromCoverage(
-  coverage: { symbol: string; barCount: number }[] | null | undefined,
+  coverage: { symbol: string; barCount: number; market?: string }[] | null | undefined,
 ): SymbolInfo[] {
   if (!coverage?.length) return SYMBOLS
+  const seen = new Set<string>()
   const withBars = coverage
     .filter((row) => row.barCount > 0 && row.symbol.trim())
-    .map((row) => symbolInfoFromId(row.symbol.trim().toUpperCase()))
+    .sort((a, b) => {
+      const rank = (market?: string) => (market === 'futures' ? 0 : 1)
+      return rank(a.market) - rank(b.market)
+    })
+    .flatMap((row) => {
+      const id = row.symbol.trim().toUpperCase()
+      if (seen.has(id)) return []
+      seen.add(id)
+      return [symbolInfoFromId(id)]
+    })
     .sort((a, b) => a.id.localeCompare(b.id))
   return withBars.length > 0 ? withBars : SYMBOLS
 }

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
   computeProgressPct,
+  deleteSymbolCandles,
   fetchBackfillJob,
+  fetchExchangeSymbols,
   fetchSymbolCoverage,
   fetchSyncStatus,
   getCandlesApiKey,
@@ -15,7 +17,7 @@ import {
   type SyncStatus,
 } from '../data/candlesApi'
 
-/** Common Binance spot pairs offered for download (UI presets). */
+/** Common Binance USD-M futures pairs offered as quick toggles. */
 export const DOWNLOAD_SYMBOL_PRESETS = [
   'BTCUSDT',
   'ETHUSDT',
@@ -98,7 +100,10 @@ export function CandleDownloadPanel({
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(['BTCUSDT', 'ETHUSDT', 'SOLUSDT']),
   )
-  const [customSymbol, setCustomSymbol] = useState('')
+  const [exchangeSymbols, setExchangeSymbols] = useState<string[]>([])
+  const [symbolFilter, setSymbolFilter] = useState('')
+  const [pickedSymbol, setPickedSymbol] = useState('')
+  const [symbolsError, setSymbolsError] = useState<string | null>(null)
   const [rangeMode, setRangeMode] = useState<RangeMode>('until_now')
   const [fromDate, setFromDate] = useState(() => {
     const d = new Date()
@@ -150,6 +155,15 @@ export function CandleDownloadPanel({
     setCoverage(rows)
     onCoverageChange?.(rows)
     await refreshSyncStatus()
+    const listed = await fetchExchangeSymbols()
+    if (listed == null) {
+      setSymbolsError(
+        'Não foi possível listar as moedas futures da Binance. Confirma a API e tenta Atualizar.',
+      )
+      return
+    }
+    setSymbolsError(null)
+    setExchangeSymbols(listed)
   }
 
   function saveApiKey() {
@@ -194,11 +208,31 @@ export function CandleDownloadPanel({
     })
   }
 
-  function addCustom() {
-    const sym = customSymbol.trim().toUpperCase()
+  function addPickedSymbol() {
+    const sym = pickedSymbol.trim().toUpperCase()
     if (!sym) return
     setSelected((prev) => new Set(prev).add(sym))
-    setCustomSymbol('')
+    setPickedSymbol('')
+  }
+
+  async function handleDelete(row: SymbolCoverage) {
+    const market = row.market || 'spot'
+    const ok = window.confirm(
+      `Apagar ${row.symbol} (${market}) e todas as candles guardadas na BD?`,
+    )
+    if (!ok) return
+    setBusy(true)
+    setMessage(null)
+    const result = await deleteSymbolCandles(row.symbol, market)
+    setBusy(false)
+    if (!result) {
+      setMessage(`Falha ao apagar ${row.symbol} (${market}).`)
+      return
+    }
+    setMessage(
+      `${row.symbol} (${market}) apagado · ${result.deletedBars.toLocaleString('pt-PT')} barras.`,
+    )
+    await refreshCoverage()
   }
 
   async function handleDownload() {
@@ -214,6 +248,15 @@ export function CandleDownloadPanel({
     if (symbols.length === 0) {
       setMessage('Escolhe pelo menos um símbolo.')
       return
+    }
+    if (exchangeSymbols.length > 0) {
+      const unknown = symbols.filter((s) => !exchangeSymbols.includes(s))
+      if (unknown.length > 0) {
+        setMessage(
+          `Só podes descarregar futures listados: ${unknown.join(', ')}`,
+        )
+        return
+      }
     }
     if (symbols.length > 10) {
       setMessage('No máximo 10 símbolos por pedido.')
@@ -257,8 +300,9 @@ export function CandleDownloadPanel({
         <div>
           <h2>Dados Binance → BD</h2>
           <p>
-            Escolhe moedas e o intervalo a descarregar (candles de 1 minuto). O
-            gráfico continua a ler só janelas via GET /candles.
+            Escolhe moedas USD-M futures (perpétuos USDT/USDC) e o intervalo a
+            descarregar (candles de 1 minuto). O gráfico continua a ler só
+            janelas via GET /candles.
           </p>
         </div>
         {variant === 'drawer' ? (
@@ -347,7 +391,7 @@ export function CandleDownloadPanel({
 
       <div className="candle-download-grid">
         <div className="candle-download-block">
-          <h3>Símbolos</h3>
+          <h3>Símbolos futures</h3>
           <div className="symbol-chips">
             {DOWNLOAD_SYMBOL_PRESETS.map((sym) => (
               <label key={sym} className="chip-toggle">
@@ -360,20 +404,47 @@ export function CandleDownloadPanel({
               </label>
             ))}
           </div>
+          {symbolsError ? (
+            <p className="candle-download-warn">{symbolsError}</p>
+          ) : null}
           <div className="custom-symbol-row">
             <input
-              type="text"
-              value={customSymbol}
-              placeholder="Outro (ex. MATICUSDT)"
-              onChange={(e) => setCustomSymbol(e.target.value.toUpperCase())}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  addCustom()
-                }
-              }}
+              type="search"
+              value={symbolFilter}
+              placeholder="Filtrar lista"
+              aria-label="Filtrar moedas futures"
+              onChange={(e) => setSymbolFilter(e.target.value.toUpperCase())}
             />
-            <button type="button" className="btn ghost" onClick={addCustom}>
+          </div>
+          <div className="custom-symbol-row">
+            <select
+              value={pickedSymbol}
+              aria-label="Moeda futures disponível"
+              onChange={(e) => setPickedSymbol(e.target.value)}
+            >
+              <option value="">
+                {exchangeSymbols.length
+                  ? 'Escolher moeda futures…'
+                  : 'A carregar moedas futures…'}
+              </option>
+              {exchangeSymbols
+                .filter((sym) =>
+                  symbolFilter.trim()
+                    ? sym.includes(symbolFilter.trim())
+                    : true,
+                )
+                .map((sym) => (
+                  <option key={sym} value={sym}>
+                    {sym}
+                  </option>
+                ))}
+            </select>
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={!pickedSymbol}
+              onClick={addPickedSymbol}
+            >
               Adicionar
             </button>
           </div>
@@ -465,18 +536,31 @@ export function CandleDownloadPanel({
               <thead>
                 <tr>
                   <th>Símbolo</th>
+                  <th>Mercado</th>
                   <th>Desde</th>
                   <th>Até</th>
                   <th>Barras</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
                 {coverage.map((row) => (
-                  <tr key={row.symbol}>
+                  <tr key={`${row.symbol}:${row.market || 'spot'}`}>
                     <td>{row.symbol}</td>
+                    <td>{row.market || 'spot'}</td>
                     <td>{formatTs(row.minTs)}</td>
                     <td>{formatTs(row.maxTs)}</td>
                     <td>{row.barCount.toLocaleString('pt-PT')}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn ghost coverage-delete"
+                        disabled={busy || !configured}
+                        onClick={() => void handleDelete(row)}
+                      >
+                        Apagar
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
